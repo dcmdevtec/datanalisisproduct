@@ -260,7 +260,33 @@ CREATE TABLE public.assignments (
     CONSTRAINT assignments_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'in_progress'::text, 'completed'::text, 'cancelled'::text])))
 );
 
+--------------- respondents-----------
+create table public.public_respondents (
+  id uuid not null default gen_random_uuid (),
+  survey_id uuid not null,
+  document_type text not null,
+  document_number text not null,
+  full_name text null,
+  created_at timestamp with time zone null default now(),
+  email text null,
+  phone text null,
+  address text null,
+  company text null,
+  updated_at timestamp with time zone null default now(),
+  constraint public_respondents_pkey primary key (id),
+  constraint public_respondents_survey_id_document_number_key unique (survey_id, document_number),
+  constraint public_respondents_survey_id_fkey foreign KEY (survey_id) references surveys (id) on delete CASCADE,
+  constraint fk_public_respondents_survey foreign KEY (survey_id) references surveys (id) on delete CASCADE
+) TABLESPACE pg_default;
 
+create index IF not exists idx_public_respondents_email on public.public_respondents using btree (email) TABLESPACE pg_default
+where
+  (email is not null);
+
+create trigger trigger_update_public_respondents_updated_at BEFORE
+update on public_respondents for EACH row
+execute FUNCTION update_public_respondents_updated_at ();
+------------------
 --
 -- Name: companies; Type: TABLE; Schema: public; Owner: -
 --
@@ -383,18 +409,35 @@ CREATE TABLE public.questions (
 -- Name: responses; Type: TABLE; Schema: public; Owner: -
 --
 
-CREATE TABLE public.responses (
-    id uuid DEFAULT extensions.uuid_generate_v4() NOT NULL,
-    survey_id uuid NOT NULL,
-    respondent_id uuid,
-    assignment_id uuid,
-    location jsonb,
-    metadata jsonb DEFAULT '{}'::jsonb,
-    completed_at timestamp with time zone NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL
-);
+create table public.responses (
+  id uuid not null default extensions.uuid_generate_v4 (),
+  survey_id uuid not null,
+  respondent_id uuid null,
+  assignment_id uuid null,
+  location jsonb null,
+  metadata jsonb null default '{}'::jsonb,
+  completed_at timestamp with time zone not null,
+  created_at timestamp with time zone not null default now(),
+  updated_at timestamp with time zone not null default now(),
+  respondent_document_type text null,
+  respondent_document_number text null,
+  respondent_name text null,
+  status text not null default 'completed'::text,
+  public_respondent_id uuid null,
+  constraint responses_pkey primary key (id),
+  constraint responses_assignment_id_fkey foreign KEY (assignment_id) references assignments (id),
+  constraint responses_respondent_id_fkey foreign KEY (respondent_id) references users (id),
+  constraint responses_survey_id_fkey foreign KEY (survey_id) references surveys (id) on delete CASCADE,
+  constraint fk_responses_public_respondent foreign KEY (public_respondent_id) references public_respondents (id) on delete set null
+) TABLESPACE pg_default;
 
+create index IF not exists idx_responses_respondent_id on public.responses using btree (respondent_id) TABLESPACE pg_default;
+
+create index IF not exists idx_responses_survey_id on public.responses using btree (survey_id) TABLESPACE pg_default;
+
+create trigger update_responses_updated_at BEFORE
+update on responses for EACH row
+execute FUNCTION update_updated_at_column ();
 
 --
 -- Name: survey_sections; Type: TABLE; Schema: public; Owner: -
