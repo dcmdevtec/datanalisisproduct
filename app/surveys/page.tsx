@@ -5,7 +5,8 @@ import { useRouter, useSearchParams } from "next/navigation"
 import { useAuth } from "@/components/auth-provider"
 import DashboardLayout from "@/components/dashboard-layout"
 import { Button } from "@/components/ui/button"
-import { Plus, Loader2, AlertCircle, Eye, Pencil, Trash2, Copy, FileText, LayoutGrid, LayoutList, Download, MoreHorizontal, BarChart3 } from "lucide-react"
+import { Plus, Loader2, AlertCircle, Eye, Pencil, Trash2, Copy, FileText, LayoutGrid, LayoutList, Download, MoreHorizontal, BarChart3, Database } from "lucide-react"
+import { SurveyDatabaseExportDialog } from "@/components/survey-database-export-dialog"
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table"
 import {
   DropdownMenu,
@@ -79,6 +80,8 @@ function SurveysPageContent() {
 
   // Modal states for creating new survey
   const [isCreateSurveyModalOpen, setIsCreateSurveyModalOpen] = useState(false)
+  // Encuesta cuya base de datos se está descargando (null = diálogo cerrado).
+  const [databaseExportSurvey, setDatabaseExportSurvey] = useState<Survey | null>(null)
   const [modalSelectedCompanyId, setModalSelectedCompanyId] = useState<string | null>(null)
   const [modalSelectedProjectId, setModalSelectedProjectId] = useState<string | null>(null)
   const [isCreatingSurvey, setIsCreatingSurvey] = useState(false)
@@ -737,6 +740,9 @@ function SurveysPageContent() {
                               <DropdownMenuItem onClick={() => router.push(`/reports?survey=${survey.id}`)}>
                                 <BarChart3 className="h-4 w-4 mr-2" /> Reporte
                               </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => setDatabaseExportSurvey(survey)}>
+                                <Database className="h-4 w-4 mr-2" /> Base de datos
+                              </DropdownMenuItem>
                               <DropdownMenuItem onClick={() => handleDuplicateSurvey(survey.id)}>
                                 <Copy className="h-4 w-4 mr-2" /> Duplicar Encuesta
                               </DropdownMenuItem>
@@ -857,6 +863,9 @@ function SurveysPageContent() {
                           </DropdownMenuItem>
                           <DropdownMenuItem onClick={() => router.push(`/reports?survey=${survey.id}`)}>
                             <BarChart3 className="h-4 w-4 mr-2" /> Reporte
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => setDatabaseExportSurvey(survey)}>
+                            <Database className="h-4 w-4 mr-2" /> Base de datos
                           </DropdownMenuItem>
                           <DropdownMenuItem onClick={() => handleDuplicateSurvey(survey.id)}>
                             <Copy className="h-4 w-4 mr-2" /> Duplicar Encuesta
@@ -1072,6 +1081,11 @@ function SurveysPageContent() {
         description="¿Estás seguro de que quieres eliminar esta encuesta? Esta acción es irreversible."
         confirmText="Eliminar"
         cancelText="Cancelar"
+      />
+
+      <SurveyDatabaseExportDialog
+        survey={databaseExportSurvey}
+        onOpenChange={(open) => { if (!open) setDatabaseExportSurvey(null) }}
       />
 
       {/* Create Project Modal (opened from Survey Creation Modal) */}
