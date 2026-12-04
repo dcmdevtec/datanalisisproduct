@@ -771,8 +771,11 @@ function SurveysPageContent() {
                   <div key={survey.id} className="bg-white rounded-xl shadow-sm hover:shadow-md transition-shadow border border-[#18b0a4]/20 p-4 sm:p-5 flex flex-col min-h-[320px]">
                     {/* Header */}
                     <div className="mb-4">
-                      <h3 className="font-bold text-[#18b0a4] text-base sm:text-lg leading-tight mb-1" title={survey.title}>
-                        {survey.title.length > 30 ? `${survey.title.substring(0, 30)}...` : survey.title}
+                      {/* Nombre completo (04/12/2026): antes se cortaba a 30
+                          caracteres y encuestas con nombres largos no se
+                          distinguían entre sí. */}
+                      <h3 className="font-bold text-[#18b0a4] text-base sm:text-lg leading-tight mb-1 break-words">
+                        {survey.title}
                       </h3>
                       {/* Código interno (09/09/2026): "mostrar nombre y código
                           interno en todas las vistas" */}
@@ -780,21 +783,13 @@ function SurveysPageContent() {
                         <p className="text-[11px] font-mono text-muted-foreground mb-2">{survey.code}</p>
                       )}
                       <div className="space-y-1">
-                        <p className="text-sm text-gray-600">
+                        <p className="text-sm text-gray-600 break-words">
                           <span className="font-medium text-gray-900">Proyecto:</span>
-                          <span className="ml-1" title={survey.projects?.name || 'N/A'}>
-                            {survey.projects?.name && survey.projects.name.length > 25 
-                              ? `${survey.projects.name.substring(0, 25)}...` 
-                              : (survey.projects?.name || 'N/A')}
-                          </span>
+                          <span className="ml-1">{survey.projects?.name || 'N/A'}</span>
                         </p>
-                        <p className="text-sm text-gray-600">
+                        <p className="text-sm text-gray-600 break-words">
                           <span className="font-medium text-gray-900">Empresa:</span>
-                          <span className="ml-1" title={survey.projects?.companies?.name || 'N/A'}>
-                            {survey.projects?.companies?.name && survey.projects.companies.name.length > 25 
-                              ? `${survey.projects.companies.name.substring(0, 25)}...` 
-                              : (survey.projects?.companies?.name || 'N/A')}
-                          </span>
+                          <span className="ml-1">{survey.projects?.companies?.name || 'N/A'}</span>
                         </p>
                       </div>
                     </div>
