@@ -425,10 +425,10 @@ function ProjectsPageContent() {
                         )}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <h3 className="font-bold text-[#18b0a4] text-base sm:text-lg leading-tight mb-1" title={project.name}>
-                          {project.name.length > 25 ? `${project.name.substring(0, 25)}...` : project.name}
+                        <h3 className="font-bold text-[#18b0a4] text-base sm:text-lg leading-tight mb-1 break-words" title={project.name}>
+                          {project.name}
                         </h3>
-                        <p className="text-sm text-gray-500 truncate" title={project.company_name}>
+                        <p className="text-sm text-gray-500 break-words" title={project.company_name}>
                           {project.company_name}
                         </p>
                       </div>
