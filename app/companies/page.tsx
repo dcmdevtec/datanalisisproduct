@@ -688,8 +688,8 @@ export default function CompaniesPage() {
                       )}
                     </div>
                     <div className="min-w-0 flex-1">
-                      <h2 className="text-lg sm:text-xl font-bold text-[#18b0a4] leading-tight mb-2" title={company.name}>
-                        {company.name.length > 20 ? `${company.name.substring(0, 20)}...` : company.name}
+                      <h2 className="text-lg sm:text-xl font-bold text-[#18b0a4] leading-tight mb-2 break-words" title={company.name}>
+                        {company.name}
                       </h2>
                       {company.description && (
                         <p className="text-gray-600 text-sm leading-relaxed">
