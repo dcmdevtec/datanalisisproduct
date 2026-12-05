@@ -36,8 +36,56 @@ export interface ExportRow {
   outcome: string | null
   incidenceType: string | null
   surveyorName: string | null
+  // ID corto numérico del encuestador (surveyors.short_id). null si no se
+  // pudo resolver el encuestador o la base aún no tiene la columna.
+  surveyorShortId?: number | null
   responseMode: string | null
   answers: Record<string, any>
+}
+
+// ID del encuestador a 2 dígitos mínimo: 1 → "01", 123 → "123".
+export function formatSurveyorShortId(n: number | null | undefined): string | null {
+  if (n === null || n === undefined || !Number.isFinite(n)) return null
+  return String(n).padStart(2, "0")
+}
+
+// ID de la respuesta pedido 05/12/2026: ID encuestador + año + mes + día +
+// hora (HHmmss) en hora de Colombia, ej. "0120261203224415" = encuestador
+// 01, 03/12/2026 22:44:15. La hora es la de inicio (la misma de "Start
+// Date"); si no hay inicio (incidencias) se usa la de cierre. Sin ID de
+// encuestador devuelve null y el Excel deja el UUID de la respuesta.
+export function responseShortCode(row: Pick<ExportRow, "startedAt" | "endedAt" | "surveyorShortId">): string | null {
+  const prefix = formatSurveyorShortId(row.surveyorShortId)
+  const wall = bogotaWallClock(row.startedAt ?? row.endedAt)
+  if (!prefix || !wall) return null
+  const p = (n: number) => String(n).padStart(2, "0")
+  return (
+    prefix +
+    wall.getUTCFullYear() +
+    p(wall.getUTCMonth() + 1) +
+    p(wall.getUTCDate()) +
+    p(wall.getUTCHours()) +
+    p(wall.getUTCMinutes()) +
+    p(wall.getUTCSeconds())
+  )
+}
+
+// Códigos de todas las filas; si dos coinciden (mismo encuestador en el
+// mismo segundo) la repetida lleva sufijo "-2", "-3"… para no duplicar.
+export function respondentIds(rows: ExportRow[]): Map<string, string> {
+  const out = new Map<string, string>()
+  const seen = new Map<string, number>()
+  for (const r of rows) {
+    const code = responseShortCode(r)
+    if (!code) {
+      out.set(r.id, r.id)
+      continue
+    }
+    const n = (seen.get(code) ?? 0) + 1
+    seen.set(code, n)
+    out.set(r.id, n === 1 ? code : `${code}-${n}`)
+  }
+  return out
 }
 
 export type CellValue = string | number | Date | null
@@ -255,8 +303,9 @@ export function buildColumns(survey: ExportSurvey, questions: ExportQuestion[], 
     const q = questions.find((x) => x.type === "contact_info" && row.answers[x.id] && typeof row.answers[x.id] === "object")
     return (q ? row.answers[q.id] : {}) as Record<string, any>
   }
+  const ids = respondentIds(rows)
   const cols: ExportColumn[] = [
-    { header1: "Respondent ID", header2: "", width: 38, value: (r) => r.id },
+    { header1: "Respondent ID", header2: "", width: 20, value: (r) => ids.get(r.id) ?? r.id },
     { header1: "Collector ID", header2: "", width: 18, value: () => survey.code || survey.id },
     { header1: "Start Date", header2: "", width: 20, isDate: true, value: (r) => bogotaWallClock(r.startedAt ?? r.endedAt) },
     { header1: "End Date", header2: "", width: 20, isDate: true, value: (r) => bogotaWallClock(r.endedAt) },
