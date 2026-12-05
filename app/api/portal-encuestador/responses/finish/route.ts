@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createAdminSupabase } from "@/lib/supabase-server"
 import { resolveCurrentSurveyor } from "@/lib/portal-encuestador/auth"
+import { withSurveyorLocationFallback } from "@/lib/portal-encuestador/last-known-location"
 
 // Crea la fila en `responses` para los casos que NUNCA pasan por
 // POST /api/responses (que requiere al menos una respuesta contestada):
@@ -83,7 +84,7 @@ export async function POST(request: NextRequest) {
       // mismo fin — acá replicamos el mismo criterio con el id del
       // encuestador autenticado (surveyor.userId), no del encuestado.
       respondent_id: surveyor.userId,
-      location: location || null,
+      location: await withSurveyorLocationFallback(admin, location, surveyor.surveyorId),
       status: "completed",
       response_mode: responseMode,
       completed_at: new Date().toISOString(),

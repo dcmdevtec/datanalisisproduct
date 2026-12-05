@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
-import { createServerSupabase } from "@/lib/supabase-server"
+import { createServerSupabase, createAdminSupabase } from "@/lib/supabase-server"
+import { withSurveyorLocationFallback, isValidPoint } from "@/lib/portal-encuestador/last-known-location"
 
 export async function GET(request: NextRequest) {
   try {
@@ -95,11 +96,29 @@ export async function POST(request: NextRequest) {
     const { data: surveyForMode } = await supabase.from("surveys").select("status").eq("id", survey_id).maybeSingle()
     const responseMode = (surveyForMode as any)?.status === "draft" ? "prueba" : "activa"
 
+    // Pedido 05/12/2026: si el navegador no alcanzó a mandar la ubicación,
+    // se usa la última posición del seguimiento del encuestador (solo
+    // portal de encuestador; un encuestado anónimo no tiene seguimiento).
+    let effectiveLocation = location || null
+    if (!isValidPoint(effectiveLocation) && (assignment_id || session?.user?.id)) {
+      const admin = createAdminSupabase() as any
+      let surveyorId: string | null = null
+      if (assignment_id) {
+        const { data: ssz } = await admin.from("survey_surveyor_zones").select("surveyor_id").eq("id", assignment_id).maybeSingle()
+        surveyorId = ssz?.surveyor_id ?? null
+      }
+      if (!surveyorId && session?.user?.id) {
+        const { data: sv } = await admin.from("surveyors").select("id").eq("user_id", session.user.id).maybeSingle()
+        surveyorId = sv?.id ?? null
+      }
+      effectiveLocation = await withSurveyorLocationFallback(admin, effectiveLocation, surveyorId)
+    }
+
     // Crear respuesta principal
     const insertPayload: any = {
       survey_id,
       respondent_id: session?.user?.id || null,
-      location: location || null,
+      location: effectiveLocation,
       device_info: device_info || null,
       status: "completed",
       response_mode: responseMode,
