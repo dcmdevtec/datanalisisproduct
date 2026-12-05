@@ -257,16 +257,49 @@ function matrixColumns(q: ExportQuestion, rows: ExportRow[], header1: string): E
   }))
 }
 
-const CONTACT_FIELDS: { key: string; label: string; flag?: string; always?: boolean }[] = [
-  { key: "firstName", label: "Nombre", always: true },
-  { key: "lastName", label: "Apellido", always: true },
-  { key: "documentType", label: "Tipo de documento", flag: "includeDocument" },
-  { key: "documentNumber", label: "Número de documento", flag: "includeDocument" },
-  { key: "phone", label: "Celular", always: true },
-  { key: "email", label: "Correo", flag: "includeEmail" },
-  { key: "company", label: "Empresa", flag: "includeCompany" },
-  { key: "address", label: "Dirección" },
-]
+// Campos de "Información de contacto" en el orden por defecto del editor.
+// Cada campo se activa/desactiva en la pregunta (settings.include*, por
+// defecto activo, igual que en components/contact-info-question.tsx) y el
+// editor permite reordenarlos (settings.contactFieldOrder). El Excel solo
+// lleva los campos que la encuesta pide, en ese orden (pedido 05/12/2026:
+// "no es correcto tener campos que no están solicitando"). Si un campo
+// desactivado igual trae datos (se desactivó después), se conserva.
+const CONTACT_FIELD_GROUPS: Record<string, { flag: string; fields: { key: string; label: string }[] }> = {
+  firstName: { flag: "includeFirstName", fields: [{ key: "firstName", label: "Nombre" }] },
+  lastName: { flag: "includeLastName", fields: [{ key: "lastName", label: "Apellido" }] },
+  phone: { flag: "includePhone", fields: [{ key: "phone", label: "Celular" }] },
+  email: { flag: "includeEmail", fields: [{ key: "email", label: "Correo" }] },
+  company: { flag: "includeCompany", fields: [{ key: "company", label: "Empresa" }] },
+  address: { flag: "includeAddress", fields: [{ key: "address", label: "Dirección" }] },
+  document: {
+    flag: "includeDocument",
+    fields: [
+      { key: "documentType", label: "Tipo de documento" },
+      { key: "documentNumber", label: "Número de documento" },
+    ],
+  },
+}
+const DEFAULT_CONTACT_ORDER = ["firstName", "lastName", "phone", "email", "company", "address", "document"]
+
+function contactFields(q: ExportQuestion, rows: ExportRow[]) {
+  const settings = q.settings || {}
+  const configured: string[] = Array.isArray(settings.contactFieldOrder) ? settings.contactFieldOrder : []
+  const order = [...configured.filter((k) => CONTACT_FIELD_GROUPS[k]), ...DEFAULT_CONTACT_ORDER.filter((k) => !configured.includes(k))]
+  const hasData = (key: string) =>
+    rows.some((r) => {
+      const v = r.answers[q.id]
+      return v && typeof v === "object" && v[key] != null && v[key] !== ""
+    })
+  const out: { key: string; label: string; always: boolean }[] = []
+  for (const groupKey of order) {
+    const group = CONTACT_FIELD_GROUPS[groupKey]
+    const requested = settings[group.flag] !== false
+    if (requested || group.fields.some((f) => hasData(f.key))) {
+      out.push(...group.fields.map((f) => ({ ...f, always: true })))
+    }
+  }
+  return out
+}
 
 const LOCATION_FIELDS: { key: string; label: string; alt?: string }[] = [
   { key: "lat", label: "Latitud", alt: "latitude" },
@@ -299,10 +332,6 @@ function objectFieldColumns(
 }
 
 export function buildColumns(survey: ExportSurvey, questions: ExportQuestion[], rows: ExportRow[]): ExportColumn[] {
-  const contactOf = (row: ExportRow) => {
-    const q = questions.find((x) => x.type === "contact_info" && row.answers[x.id] && typeof row.answers[x.id] === "object")
-    return (q ? row.answers[q.id] : {}) as Record<string, any>
-  }
   const ids = respondentIds(rows)
   const cols: ExportColumn[] = [
     { header1: "Respondent ID", header2: "", width: 20, value: (r) => ids.get(r.id) ?? r.id },
@@ -310,9 +339,9 @@ export function buildColumns(survey: ExportSurvey, questions: ExportQuestion[], 
     { header1: "Start Date", header2: "", width: 20, isDate: true, value: (r) => bogotaWallClock(r.startedAt ?? r.endedAt) },
     { header1: "End Date", header2: "", width: 20, isDate: true, value: (r) => bogotaWallClock(r.endedAt) },
     { header1: "IP Address", header2: "", width: 14, value: () => null },
-    { header1: "Email Address", header2: "", width: 22, value: (r) => contactOf(r).email || null },
-    // Sin "First Name"/"Last Name" (pedido 05/12/2026): repetían el Nombre y
-    // Apellido que ya salen en el bloque "Información de contacto".
+    // Sin "Email Address", "First Name" ni "Last Name" (pedido 05/12/2026):
+    // repetían datos del bloque "Información de contacto", que ya los trae
+    // solo cuando la encuesta los pide.
     { header1: "Custom Data 1", header2: "", width: 14, value: () => null },
     // La incidencia se registra en la pantalla de inicio del portal, no como
     // pregunta: se reproduce aquí como la primera pregunta de la plantilla.
@@ -341,7 +370,7 @@ export function buildColumns(survey: ExportSurvey, questions: ExportQuestion[], 
         cols.push(...matrixColumns(q, rows, header1))
         break
       case "contact_info":
-        cols.push(...objectFieldColumns(q, rows, header1, CONTACT_FIELDS))
+        cols.push(...objectFieldColumns(q, rows, header1, contactFields(q, rows)))
         break
       case "location":
         cols.push(...objectFieldColumns(q, rows, header1, LOCATION_FIELDS))
