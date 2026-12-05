@@ -31,6 +31,7 @@ import {
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import type { Surveyor } from "@/types/surveyor"
+import { formatSurveyorShortId } from "@/lib/survey-database-export"
 import dynamic from "next/dynamic"
 
 // Importar el mapa de tracking dinámicamente
@@ -576,6 +577,7 @@ export default function SurveyorsPage() {
                       <TableHeader className="bg-primary-tableHeader">
                         <TableRow className="border-b border-border">
                           <TableHead className="w-[50px] py-3 px-4">Avatar</TableHead>
+                          <TableHead className="w-[60px] py-3 px-4" title="ID corto del encuestador: inicia el ID de cada encuesta en la base de datos">ID</TableHead>
                           <TableHead className="py-3 px-4 min-w-[150px]">Nombre</TableHead>
                           <TableHead className="py-3 px-4 min-w-[200px]">Correo</TableHead>
                           <TableHead className="hidden md:table-cell py-3 px-4">Teléfono</TableHead>
@@ -588,7 +590,7 @@ export default function SurveyorsPage() {
                       <TableBody>
                         {filteredSurveyors.length === 0 ? (
                           <TableRow>
-                            <TableCell colSpan={8} className="h-24 text-center text-muted-foreground">
+                            <TableCell colSpan={9} className="h-24 text-center text-muted-foreground">
                               No se encontraron encuestadores.
                             </TableCell>
                           </TableRow>
@@ -603,6 +605,9 @@ export default function SurveyorsPage() {
                                       : surveyor.email.substring(0, 2).toUpperCase()}
                                   </AvatarFallback>
                                 </Avatar>
+                              </TableCell>
+                              <TableCell className="py-3 px-4 font-mono text-sm">
+                                {formatSurveyorShortId((surveyor as any).short_id) ?? "—"}
                               </TableCell>
                               <TableCell className="font-medium py-3 px-4">
                                 <div className="truncate max-w-[150px]" title={surveyor.name}>

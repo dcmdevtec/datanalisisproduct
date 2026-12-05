@@ -51,9 +51,16 @@ async function resolveSurveyors(admin: any, responses: any[]) {
     null
 
   const candidateIds = responses.map(surveyorIdOf).filter(Boolean) as string[]
-  const { data: surveyors } = await selectInChunks(candidateIds, (chunk) =>
-    admin.from("surveyors").select("id, name, email, supervisor_id").in("id", chunk)
+  // short_id llega con la migración 2026-12-05_add_surveyor_short_id.sql;
+  // mientras no esté aplicada se lee sin ella y el Excel usa el UUID.
+  let { data: surveyors, error } = await selectInChunks(candidateIds, (chunk) =>
+    admin.from("surveyors").select("id, name, email, supervisor_id, short_id").in("id", chunk)
   )
+  if (error) {
+    ;({ data: surveyors } = await selectInChunks(candidateIds, (chunk) =>
+      admin.from("surveyors").select("id, name, email, supervisor_id").in("id", chunk)
+    ))
+  }
   const surveyorById = new Map<string, any>(surveyors.map((s: any) => [s.id, s]))
   return { sszById, surveyorById, surveyorIdOf }
 }
@@ -196,6 +203,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
         outcome: resolveOutcome(r),
         incidenceType: r.incidence_type ?? null,
         surveyorName: surveyor?.name || surveyor?.email || null,
+        surveyorShortId: typeof surveyor?.short_id === "number" ? surveyor.short_id : null,
         responseMode: r.response_mode ?? null,
         answers: answersByResponse.get(r.id) ?? {},
       })
