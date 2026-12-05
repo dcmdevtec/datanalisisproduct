@@ -1083,7 +1083,10 @@ function PreviewSurveyPageContent({ assignmentId, onSubmitted }: PreviewSurveyPa
       for (const v of Object.values(answers)) {
         const lat = Number((v as any)?.lat ?? (v as any)?.latitude)
         const lng = Number((v as any)?.lng ?? (v as any)?.longitude)
-        if (v && typeof v === "object" && Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0)) {
+        // Solo si la pregunta se respondió con el GPS ("Detectar mi
+        // ubicación"); una dirección escrita a mano (manual: true) no dice
+        // dónde estaba el encuestador.
+        if (v && typeof v === "object" && (v as any).manual !== true && Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0)) {
           respondentLocationRef.current = { lat, lng }
           break
         }
