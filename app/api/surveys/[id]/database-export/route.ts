@@ -4,6 +4,7 @@ import { requireRole } from "@/lib/api-auth"
 import { resolveOutcome } from "@/lib/report-outcome"
 import { bogotaDateParamToUTC } from "@/lib/bogota-time"
 import { selectInChunks, IN_CHUNK_SIZE } from "@/lib/supabase-chunked"
+import { reverseGeocodeBatch } from "@/lib/geocode"
 import type { ExportQuestion, ExportRow } from "@/lib/survey-database-export"
 
 // Base de datos de una encuesta (pedido 04/12/2026, opción "Base de datos"
@@ -24,8 +25,9 @@ import type { ExportQuestion, ExportRow } from "@/lib/survey-database-export"
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const OUTCOMES = new Set(["efectiva", "incidencia", "abandonada", "descalificado"])
 const RESPONSE_COLUMNS =
-  "id, survey_id, created_at, started_at, completed_at, status, outcome, incidence_type, assignment_id, respondent_id, metadata, response_mode"
+  "id, survey_id, created_at, started_at, completed_at, status, outcome, incidence_type, assignment_id, respondent_id, metadata, response_mode, location"
 const PAGE = 1000
+const GEOCODE_NEW_LOOKUPS_PER_BATCH = 10
 
 type Auth = { id: string; role: string }
 type RouteContext = { params: Promise<{ id: string }> }
@@ -192,6 +194,24 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       answersByResponse.get(a.response_id)![a.question_id] = a.value
     }
 
+    // Ubicación de la encuesta (pedido 05/12/2026): responses.location
+    // {lat, lng}, la guardan la APK (1.1.13+) y el portal web en todo
+    // resultado, haya o no pregunta de Ubicación. Ciudad/Barrio con el mismo
+    // reverse-geocoding cacheado de Respuestas individuales; las coordenadas
+    // que aún no estén en caché se resuelven con un tope por lote (política
+    // de uso de Nominatim) y las demás quedan para la siguiente descarga.
+    const pointOf = (r: any) => {
+      const lat = Number(r.location?.lat ?? r.location?.latitude)
+      const lng = Number(r.location?.lng ?? r.location?.longitude)
+      return r.location && Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0) ? { lat, lng } : null
+    }
+    const points = responses.map((r) => ({ id: r.id as string, p: pointOf(r) })).filter((x) => x.p)
+    const geocoded = await reverseGeocodeBatch(
+      admin,
+      points.map((x) => ({ id: x.id, lat: x.p!.lat, lng: x.p!.lng })),
+      GEOCODE_NEW_LOOKUPS_PER_BATCH
+    ).catch(() => ({} as Record<string, { ciudad: string | null; barrio: string | null }>))
+
     const { surveyorById, surveyorIdOf } = await resolveSurveyors(admin, responses)
     const rowById = new Map<string, ExportRow>()
     for (const r of responses) {
@@ -205,6 +225,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
         surveyorName: surveyor?.name || surveyor?.email || null,
         surveyorShortId: typeof surveyor?.short_id === "number" ? surveyor.short_id : null,
         responseMode: r.response_mode ?? null,
+        location: pointOf(r) ? { ...pointOf(r)!, ciudad: geocoded[r.id]?.ciudad ?? null, barrio: geocoded[r.id]?.barrio ?? null } : null,
         answers: answersByResponse.get(r.id) ?? {},
       })
     }
