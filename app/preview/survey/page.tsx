@@ -1066,6 +1066,30 @@ function PreviewSurveyPageContent({ assignmentId, onSubmitted }: PreviewSurveyPa
       validAnswersToSubmit: validAnswers.length,
     })
 
+    // Pedido 05/12/2026: toda encuesta debe llevar la ubicación de dónde se
+    // hizo, tenga o no pregunta de Ubicación. Si la captura al cargar falló
+    // (sin señal/permiso a tiempo), se reintenta aquí (máx. 5 s) y, si
+    // tampoco, se usa la respuesta de una pregunta de Ubicación si la hay.
+    if (!respondentLocationRef.current && typeof navigator !== "undefined" && "geolocation" in navigator) {
+      respondentLocationRef.current = await new Promise<{ lat: number; lng: number } | null>((resolve) =>
+        navigator.geolocation.getCurrentPosition(
+          (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
+          () => resolve(null),
+          { enableHighAccuracy: false, timeout: 5000, maximumAge: 120000 }
+        )
+      )
+    }
+    if (!respondentLocationRef.current) {
+      for (const v of Object.values(answers)) {
+        const lat = Number((v as any)?.lat ?? (v as any)?.latitude)
+        const lng = Number((v as any)?.lng ?? (v as any)?.longitude)
+        if (v && typeof v === "object" && Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0)) {
+          respondentLocationRef.current = { lat, lng }
+          break
+        }
+      }
+    }
+
     const payload: any = {
       survey_id: surveyId,
       response_answers: validAnswers,
