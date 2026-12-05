@@ -341,11 +341,13 @@ export function buildColumns(survey: ExportSurvey, questions: ExportQuestion[], 
     { header1: "Collector ID", header2: "", width: 18, value: () => survey.code || survey.id },
     { header1: "Start Date", header2: "", width: 20, isDate: true, value: (r) => bogotaWallClock(r.startedAt ?? r.endedAt) },
     { header1: "End Date", header2: "", width: 20, isDate: true, value: (r) => bogotaWallClock(r.endedAt) },
-    // Ubicación GPS de la respuesta (APK y web, todo resultado).
-    { header1: "Ubicación de la encuesta (GPS)", header2: "Latitud", width: 13, value: (r) => r.location?.lat ?? null },
-    { header1: "", header2: "Longitud", width: 13, value: (r) => r.location?.lng ?? null },
-    { header1: "", header2: "Ciudad", width: 16, value: (r) => r.location?.ciudad || null },
-    { header1: "", header2: "Barrio", width: 22, value: (r) => r.location?.barrio || null },
+    // Ubicación GPS de la respuesta (APK y web, todo resultado). Nombres con
+    // "GPS" para no confundirlas con las columnas de una pregunta de
+    // Ubicación (Latitud, Longitud, Ciudad, Barrio), que siguen aparte.
+    { header1: "Ubicación de la encuesta (GPS)", header2: "Latitud GPS", width: 13, value: (r) => r.location?.lat ?? null },
+    { header1: "", header2: "Longitud GPS", width: 13, value: (r) => r.location?.lng ?? null },
+    { header1: "", header2: "Ciudad GPS", width: 16, value: (r) => r.location?.ciudad || null },
+    { header1: "", header2: "Barrio GPS", width: 22, value: (r) => r.location?.barrio || null },
     // Pedido 05/12/2026: solo campos con datos de la base o que la encuesta
     // pide. Fuera "IP Address" y "Custom Data 1" (siempre vacíos) y "Email
     // Address", "First Name", "Last Name" (repetían el bloque "Información
