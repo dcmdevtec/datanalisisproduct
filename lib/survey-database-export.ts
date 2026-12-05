@@ -338,11 +338,10 @@ export function buildColumns(survey: ExportSurvey, questions: ExportQuestion[], 
     { header1: "Collector ID", header2: "", width: 18, value: () => survey.code || survey.id },
     { header1: "Start Date", header2: "", width: 20, isDate: true, value: (r) => bogotaWallClock(r.startedAt ?? r.endedAt) },
     { header1: "End Date", header2: "", width: 20, isDate: true, value: (r) => bogotaWallClock(r.endedAt) },
-    { header1: "IP Address", header2: "", width: 14, value: () => null },
-    // Sin "Email Address", "First Name" ni "Last Name" (pedido 05/12/2026):
-    // repetían datos del bloque "Información de contacto", que ya los trae
-    // solo cuando la encuesta los pide.
-    { header1: "Custom Data 1", header2: "", width: 14, value: () => null },
+    // Pedido 05/12/2026: solo campos con datos de la base o que la encuesta
+    // pide. Fuera "IP Address" y "Custom Data 1" (siempre vacíos) y "Email
+    // Address", "First Name", "Last Name" (repetían el bloque "Información
+    // de contacto", que ya los trae cuando la encuesta los pide).
     // La incidencia se registra en la pantalla de inicio del portal, no como
     // pregunta: se reproduce aquí como la primera pregunta de la plantilla.
     {
