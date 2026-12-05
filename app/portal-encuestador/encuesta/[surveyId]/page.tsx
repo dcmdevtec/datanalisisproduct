@@ -159,7 +159,11 @@ export default function PortalEncuestadorSurveyPage() {
       return
     }
     recording.startSurveySegment(undefined, assignment?.allowAudio !== false)
-    recording.setLocationEnabled(assignment?.collectLocation !== false)
+    // Pedido 05/12/2026: el seguimiento GPS nunca se pausa durante una
+    // encuesta (antes "Recolectar ubicación" apagado lo pausaba): siempre
+    // hay que saber dónde se hizo y alimenta el respaldo de ubicación de la
+    // respuesta (lib/portal-encuestador/last-known-location.ts).
+    recording.setLocationEnabled(true)
     setStage("survey")
   }, [recording, surveyId, startingSurvey, toast, assignment])
 
