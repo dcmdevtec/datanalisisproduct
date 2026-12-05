@@ -311,8 +311,8 @@ export function buildColumns(survey: ExportSurvey, questions: ExportQuestion[], 
     { header1: "End Date", header2: "", width: 20, isDate: true, value: (r) => bogotaWallClock(r.endedAt) },
     { header1: "IP Address", header2: "", width: 14, value: () => null },
     { header1: "Email Address", header2: "", width: 22, value: (r) => contactOf(r).email || null },
-    { header1: "First Name", header2: "", width: 16, value: (r) => contactOf(r).firstName || null },
-    { header1: "Last Name", header2: "", width: 16, value: (r) => contactOf(r).lastName || null },
+    // Sin "First Name"/"Last Name" (pedido 05/12/2026): repetían el Nombre y
+    // Apellido que ya salen en el bloque "Información de contacto".
     { header1: "Custom Data 1", header2: "", width: 14, value: () => null },
     // La incidencia se registra en la pantalla de inicio del portal, no como
     // pregunta: se reproduce aquí como la primera pregunta de la plantilla.
