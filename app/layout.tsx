@@ -10,6 +10,12 @@ import ClientLayout from "@/app/client-layout"
 const inter = Inter({ subsets: ["latin"] })
 
 export const metadata = {
+  // Necesario para que una URL relativa de imagen (ej. /opengraph-image.png,
+  // usada también como respaldo en app/results/[token]/page.tsx) se resuelva
+  // a una URL absoluta real en el og:image — sin esto Next.js cae a
+  // http://localhost:3000 como base, que un rastreador externo (WhatsApp,
+  // Slack) no puede alcanzar.
+  metadataBase: new URL("https://datanalisis.dcmsystem.co"),
   title: "Datanalisis",
   description: "A comprehensive survey platform for data collection and analysis",
   generator: 'v0.dev',
@@ -20,6 +26,28 @@ export const metadata = {
     ],
     shortcut: '/favicon.svg',
     apple: '/logo.png',
+  },
+  // Ítem "logo de Datanálisis" (acta de ajustes 05/10/2026, con seguimiento
+  // 13/10/2026): "no usar el blanco [al compartir el link], no se ve muy
+  // bien". Causa real: no había NINGÚN openGraph configurado, así que
+  // WhatsApp/el unfurler que sea caía al apple-touch-icon (icons.apple
+  // arriba, /logo.png) — que es la versión BLANCA del logo (correcta para
+  // el círculo teal del sidebar, components/ui/logo.tsx, pero invisible
+  // sobre la tarjeta blanca de una vista previa de link). app/opengraph-image.png
+  // y app/twitter-image.png (versión teal, buen contraste en blanco) ya
+  // generan las etiquetas og:image/twitter:image correctas por convención
+  // de Next.js — acá solo se agrega el resto de metadata estándar para que
+  // el título/descripción también salgan bien en la tarjeta compartida.
+  openGraph: {
+    title: "Datanalisis",
+    description: "Plataforma de encuestas y análisis de datos",
+    siteName: "Datanalisis",
+    type: "website",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Datanalisis",
+    description: "Plataforma de encuestas y análisis de datos",
   },
 }
 

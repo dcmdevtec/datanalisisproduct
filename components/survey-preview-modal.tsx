@@ -343,7 +343,7 @@ export function SurveyPreviewModal({ isOpen, onClose, previewData }: SurveyPrevi
             <div className="flex-1">
               <div className="flex items-center gap-2 mb-2">
                 <div
-                  dangerouslySetInnerHTML={{ __html: question.text }}
+                  dangerouslySetInnerHTML={{ __html: (question as any).text_html || question.text }}
                   className="text-lg font-semibold"
                 />
                 {question.required && (
@@ -411,15 +411,29 @@ export function SurveyPreviewModal({ isOpen, onClose, previewData }: SurveyPrevi
                 )}
               </div>
 
-              <div className="space-y-2">
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted-foreground">Progreso</span>
-                  <span className="font-medium">
-                    Sección {currentSectionIndex + 1} de {totalSections}
-                  </span>
+                <div className="space-y-2">
+                  <div className="flex justify-between text-sm">
+                    <span className="text-muted-foreground">Progreso</span>
+                    <span className="font-medium">
+                      Sección {currentSectionIndex + 1} de {totalSections}
+                    </span>
+                  </div>
+                  <div className="w-full h-3 rounded-full bg-gray-100 flex overflow-hidden">
+                    {(previewData.sections || []).map((s: any, i: number) => {
+                      const segmentWidth = `${100 / (previewData.sections?.length || 1)}%`
+                      const isActive = i === currentSectionIndex
+                      return (
+                        <button
+                          key={s.id}
+                          onClick={() => setCurrentSectionIndex(i)}
+                          title={`${i + 1}. ${s.title || `Sección ${i + 1}`}`}
+                          className={`h-3 focus:outline-none transition-all ${isActive ? 'scale-y-105' : ''}`}
+                          style={{ width: segmentWidth, background: isActive ? themeColors.primary : `${themeColors.primary}55`, border: 'none', cursor: 'pointer' }}
+                        />
+                      )
+                    })}
+                  </div>
                 </div>
-                <Progress value={progress} className="w-full" />
-              </div>
             </CardContent>
           </Card>
 
@@ -438,8 +452,8 @@ export function SurveyPreviewModal({ isOpen, onClose, previewData }: SurveyPrevi
             </div>
 
             <div className="space-y-2 mb-6">
-              {currentSection.title_html ? (
-                <h3 className="text-xl font-semibold" dangerouslySetInnerHTML={{ __html: currentSection.title_html }} />
+              {(currentSection as any).title_html ? (
+                <h3 className="text-xl font-semibold" dangerouslySetInnerHTML={{ __html: (currentSection as any).title_html }} />
               ) : (
                 <h3 className="text-xl font-semibold">{currentSection.title}</h3>
               )}

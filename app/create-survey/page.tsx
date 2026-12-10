@@ -4,6 +4,22 @@ import { useState } from "react"
 import { useRouter } from "next/navigation"
 import { useAuth } from "@/components/auth-provider"
 import { SectionOrganizer } from "@/components/section-organizer"
+import DashboardLayout from "@/components/dashboard-layout"
+import { Button } from "@/components/ui/button"
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu"
+import { Input } from "@/components/ui/input"
+import { Textarea } from "@/components/ui/textarea"
+import { Label } from "@/components/ui/label"
+import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Switch } from "@/components/ui/switch"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import { ArrowLeft, ArrowRight, Grip, Plus, Save, Trash2, Loader2, ArrowUpDown } from "lucide-react"
+import { useToast } from "@/components/ui/use-toast"
+import { generateUUID } from "@/lib/utils"
+import { ContactInfoQuestion } from "@/components/contact-info-question"
 
 interface Question {
   id: string
@@ -25,19 +41,6 @@ interface SurveySection {
   order_num: number
   questions: Question[]
 }
-import DashboardLayout from "@/components/dashboard-layout"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Textarea } from "@/components/ui/textarea"
-import { Label } from "@/components/ui/label"
-import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Switch } from "@/components/ui/switch"
-import { ArrowLeft, ArrowRight, Grip, Plus, Save, Trash2, Loader2 } from "lucide-react"
-import { useToast } from "@/components/ui/use-toast"
-import { Alert, AlertDescription } from "@/components/ui/alert"
-import { generateUUID } from "@/lib/utils"
 
 export default function CreateSurveyPage() {
   const { user, loading } = useAuth()
@@ -55,20 +58,12 @@ export default function CreateSurveyPage() {
       title: "Sección 1",
       description: "",
       order_num: 0,
-      questions: [
-        {
-          id: "1",
-          type: "multiple_choice",
-          text: "¿Qué tan satisfecho estás con nuestro servicio?",
-          options: ["Muy satisfecho", "Satisfecho", "Neutral", "Insatisfecho", "Muy insatisfecho"],
-          required: true,
-        },
-      ],
+      questions: [],
     },
   ])
   const [settings, setSettings] = useState({
     collectLocation: true,
-    allowAudio: false,
+    allowAudio: true,
     offlineMode: true,
     distributionMethods: ["app"],
   })
@@ -93,7 +88,7 @@ export default function CreateSurveyPage() {
       type: "text",
       text: "",
       options: [],
-      required: false,
+      required: true,
     }
     setSections(
       sections.map((s) =>
@@ -107,11 +102,11 @@ export default function CreateSurveyPage() {
       sections.map((s) =>
         s.id === sectionId
           ? {
-              ...s,
-              questions: s.questions.map((q) =>
-                q.id === questionId ? { ...q, [field]: value } : q
-              ),
-            }
+            ...s,
+            questions: s.questions.map((q) =>
+              q.id === questionId ? { ...q, [field]: value } : q
+            ),
+          }
           : s
       )
     )
@@ -132,13 +127,13 @@ export default function CreateSurveyPage() {
       sections.map((s) =>
         s.id === sectionId
           ? {
-              ...s,
-              questions: s.questions.map((q) =>
-                q.id === questionId
-                  ? { ...q, options: [...q.options, `Opción ${q.options.length + 1}`] }
-                  : q
-              ),
-            }
+            ...s,
+            questions: s.questions.map((q) =>
+              q.id === questionId
+                ? { ...q, options: [...q.options, `Opción ${q.options.length + 1}`] }
+                : q
+            ),
+          }
           : s
       )
     )
@@ -149,18 +144,18 @@ export default function CreateSurveyPage() {
       sections.map((s) =>
         s.id === sectionId
           ? {
-              ...s,
-              questions: s.questions.map((q) =>
-                q.id === questionId
-                  ? {
-                      ...q,
-                      options: q.options.map((opt, idx) =>
-                        idx === optionIndex ? value : opt
-                      ),
-                    }
-                  : q
-              ),
-            }
+            ...s,
+            questions: s.questions.map((q) =>
+              q.id === questionId
+                ? {
+                  ...q,
+                  options: q.options.map((opt, idx) =>
+                    idx === optionIndex ? value : opt
+                  ),
+                }
+                : q
+            ),
+          }
           : s
       )
     )
@@ -171,16 +166,16 @@ export default function CreateSurveyPage() {
       sections.map((s) =>
         s.id === sectionId
           ? {
-              ...s,
-              questions: s.questions.map((q) =>
-                q.id === questionId
-                  ? {
-                      ...q,
-                      options: q.options.filter((_, idx) => idx !== optionIndex),
-                    }
-                  : q
-              ),
-            }
+            ...s,
+            questions: s.questions.map((q) =>
+              q.id === questionId
+                ? {
+                  ...q,
+                  options: q.options.filter((_, idx) => idx !== optionIndex),
+                }
+                : q
+            ),
+          }
           : s
       )
     )
@@ -189,7 +184,7 @@ export default function CreateSurveyPage() {
   const addSection = () => {
     const newSection: SurveySection = {
       id: generateUUID(),
-      title: `Sección ${sections.length + 1}`,
+      title: "",
       description: "",
       order_num: sections.length,
       questions: [],
@@ -197,7 +192,15 @@ export default function CreateSurveyPage() {
     setSections([...sections, newSection])
   }
 
-  const updateSettings = (field, value) => {
+  const updateSection = (sectionId: string, field: string, value: string) => {
+    setSections(
+      sections.map((s) =>
+        s.id === sectionId ? { ...s, [field]: value } : s
+      )
+    )
+  }
+
+  const updateSettings = (field: string, value: any) => {
     setSettings({ ...settings, [field]: value })
   }
 
@@ -288,7 +291,7 @@ export default function CreateSurveyPage() {
         })),
       }
 
-      
+
 
       // Enviar a la API
       const response = await fetch("/api/surveys", {
@@ -315,10 +318,10 @@ export default function CreateSurveyPage() {
       router.push("/surveys")
     } catch (err) {
       console.error("Error al guardar encuesta:", err)
-      setError(err.message || "Error al guardar la encuesta")
+      setError((err as any)?.message || "Error al guardar la encuesta")
       toast({
         title: "Error",
-        description: err.message || "Error al guardar la encuesta",
+        description: (err as any)?.message || "Error al guardar la encuesta",
         variant: "destructive",
       })
     } finally {
@@ -327,13 +330,18 @@ export default function CreateSurveyPage() {
   }
 
   const renderQuestionEditor = (sectionId: string, question: Question) => {
+    const hasSkipLogic = question.config?.skipLogic?.enabled
+    const hasMinMaxSelections = question.config?.minSelections || question.config?.maxSelections
+    const hasDisplayLogic = question.config?.displayLogic?.enabled
+    
     return (
       <Card key={question.id} className="mb-6">
         <CardHeader className="pb-3 flex flex-row items-start justify-between">
           <div className="space-y-1.5">
             <div className="flex flex-col sm:flex-row items-start sm:items-center gap-2">
               <Grip className="h-5 w-5 text-muted-foreground cursor-move" />
-              <Select value={question.type} onValueChange={(value) => updateQuestion(sectionId, question.id, "type", value)}>
+              <div className="flex items-center gap-2">
+                <Select value={question.type} onValueChange={(value) => updateQuestion(sectionId, question.id, "type", value)}>
                 <SelectTrigger className="w-full sm:w-[180px]">
                   <SelectValue placeholder="Tipo de pregunta" />
                 </SelectTrigger>
@@ -344,8 +352,41 @@ export default function CreateSurveyPage() {
                   <SelectItem value="date">Fecha</SelectItem>
                   <SelectItem value="time">Hora</SelectItem>
                   <SelectItem value="scale">Escala</SelectItem>
+                  <SelectItem value="contact_info">Información de Contacto</SelectItem>
                 </SelectContent>
-              </Select>
+                </Select>
+
+                {/* Presets quick-insert */}
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button size="sm" variant="ghost">Presets ▾</Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent>
+                    <DropdownMenuItem onClick={() => updateQuestion(sectionId, question.id, "options", ["Si", "No"]) }>Si / No</DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => updateQuestion(sectionId, question.id, "options", ["Totalmente en desacuerdo","En desacuerdo","Neutral","De acuerdo","Totalmente de acuerdo"]) }>Acuerdo</DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => updateQuestion(sectionId, question.id, "options", ["Muy insatisfecho","Insatisfecho","Neutral","Satisfecho","Muy satisfecho"]) }>Satisfacción</DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => updateQuestion(sectionId, question.id, "options", ["Nunca","Rara vez","A veces","A menudo","Siempre"]) }>Frecuencia</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+              {/* Indicadores visuales de configuración avanzada */}
+              <div className="flex gap-1 ml-2">
+                {hasSkipLogic && (
+                  <span className="text-blue-600 font-bold text-lg" title="Tiene skip logic (salto de secciones)">
+                    ➜
+                  </span>
+                )}
+                {hasDisplayLogic && (
+                  <span className="text-purple-600 font-bold text-lg" title="Tiene lógica de visualización condicional">
+                    👁️
+                  </span>
+                )}
+                {hasMinMaxSelections && (
+                  <span className="text-orange-600 font-bold text-lg" title="Tiene límites de selección (mín/máx)">
+                    ⚙️
+                  </span>
+                )}
+              </div>
             </div>
           </div>
           <Button variant="ghost" size="icon" onClick={() => removeQuestion(sectionId, question.id)}>
@@ -363,6 +404,10 @@ export default function CreateSurveyPage() {
             />
           </div>
 
+          {question.type === "contact_info" && (
+            <ContactInfoQuestion surveyId="123" onChange={() => { }} />
+          )}
+
           {(question.type === "multiple_choice" || question.type === "checkbox") && (
             <div className="space-y-3">
               <Label>Opciones</Label>
@@ -372,6 +417,7 @@ export default function CreateSurveyPage() {
                     value={option}
                     onChange={(e) => updateOption(sectionId, question.id, index, e.target.value)}
                     placeholder={`Opción ${index + 1}`}
+                    className="focus:outline-none focus:ring-2 focus:ring-primary"
                   />
                   <Button
                     variant="ghost"
@@ -383,6 +429,13 @@ export default function CreateSurveyPage() {
                   </Button>
                 </div>
               ))}
+              {/* Mostrar opción "Otro" si está habilitada en configuración avanzada */}
+              {question.config?.allowOther && (
+                <div className="p-3 bg-blue-50 border border-blue-200 rounded text-sm text-blue-700 flex items-center gap-2">
+                  <span className="font-semibold">+</span>
+                  <span>{question.config?.otherText || 'Otro (especificar)'}</span>
+                </div>
+              )}
               <Button variant="outline" size="sm" className="mt-2" onClick={() => addOption(sectionId, question.id)}>
                 <Plus className="h-4 w-4 mr-2" /> Agregar opción
               </Button>
@@ -490,17 +543,20 @@ export default function CreateSurveyPage() {
             </div>
 
             <div className="space-y-8">
-              {sections.map((section) => (
+              {sections.map((section, sectionIndex) => (
                 <div key={section.id} className="space-y-4">
-                  <div className="flex items-center justify-between">
-                    { (section as any).title_html ? (
-                      <h3 className="text-lg font-medium" dangerouslySetInnerHTML={{ __html: (section as any).title_html }} />
-                    ) : (
-                      <h3 className="text-lg font-medium">{section.title}</h3>
-                    )}
-                    {section.description && (
-                      <p className="text-sm text-muted-foreground">{section.description}</p>
-                    )}
+                  <div className="flex items-center gap-3 group">
+                    {/* Numeración simple de sección */}
+                    <span className="text-xs font-medium text-muted-foreground bg-muted px-2 py-1 rounded">
+                      {sectionIndex + 1}
+                    </span>
+                    {/* Título editable */}
+                    <Input
+                      value={section.title}
+                      onChange={(e) => updateSection(section.id, "title", e.target.value)}
+                      placeholder={`Sección ${sectionIndex + 1}`}
+                      className="text-lg font-medium border-0 p-0 focus-visible:ring-0 hover:border-b"
+                    />
                   </div>
 
                   <div className="space-y-4">
@@ -511,7 +567,7 @@ export default function CreateSurveyPage() {
                       className="w-full py-8 border-dashed"
                       onClick={() => addQuestion(section.id)}
                     >
-                      <Plus className="h-5 w-5 mr-2" /> Agregar pregunta a la sección
+                      <Plus className="h-5 w-5 mr-2" /> Agregar pregunta
                     </Button>
                   </div>
                 </div>
@@ -524,12 +580,12 @@ export default function CreateSurveyPage() {
 
             <div className="flex flex-col sm:flex-row justify-between gap-2">
 
-            <SectionOrganizer
-              isOpen={showSectionOrganizer}
-              onClose={() => setShowSectionOrganizer(false)}
-              sections={sections}
-              onSectionsChange={setSections}
-            />
+              <SectionOrganizer
+                isOpen={showSectionOrganizer}
+                onClose={() => setShowSectionOrganizer(false)}
+                sections={sections}
+                onSectionsChange={setSections}
+              />
               <Button variant="outline" className="gap-2" onClick={() => setActiveTab("details")}>
                 <ArrowLeft className="h-4 w-4" /> Anterior
               </Button>

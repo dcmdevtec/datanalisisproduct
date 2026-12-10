@@ -5,8 +5,17 @@ import { useRouter, useSearchParams } from "next/navigation"
 import { useAuth } from "@/components/auth-provider"
 import DashboardLayout from "@/components/dashboard-layout"
 import { Button } from "@/components/ui/button"
-import { Plus, Loader2, AlertCircle, Eye, Pencil, Trash2, Copy, FileText, LayoutGrid, LayoutList } from "lucide-react"
+import { Plus, Loader2, AlertCircle, Eye, Pencil, Trash2, Copy, FileText, LayoutGrid, LayoutList, Download, MoreHorizontal, BarChart3, Database } from "lucide-react"
+import { SurveyDatabaseExportDialog } from "@/components/survey-database-export-dialog"
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { useToast } from "@/components/ui/use-toast"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { supabase } from "@/lib/supabase-browser"
@@ -27,6 +36,7 @@ import { CreateProjectModal } from "@/components/create-project-modal"
 type Survey = {
   id: string
   title: string
+  code?: string | null
   description: string | null
   status: string
   created_at: string
@@ -70,6 +80,8 @@ function SurveysPageContent() {
 
   // Modal states for creating new survey
   const [isCreateSurveyModalOpen, setIsCreateSurveyModalOpen] = useState(false)
+  // Encuesta cuya base de datos se está descargando (null = diálogo cerrado).
+  const [databaseExportSurvey, setDatabaseExportSurvey] = useState<Survey | null>(null)
   const [modalSelectedCompanyId, setModalSelectedCompanyId] = useState<string | null>(null)
   const [modalSelectedProjectId, setModalSelectedProjectId] = useState<string | null>(null)
   const [isCreatingSurvey, setIsCreatingSurvey] = useState(false)
@@ -77,6 +89,11 @@ function SurveysPageContent() {
   // Confirmation dialog state
   const [isConfirmDialogOpen, setIsConfirmDialogOpen] = useState(false)
   const [surveyToDeleteId, setSurveyToDeleteId] = useState<string | null>(null)
+  // Genera el PDF con Puppeteer del lado del servidor — puede tardar varios
+  // segundos (arranca Chromium headless, carga /print/survey/[id] completo).
+  // Sin este estado, el usuario no tenía ninguna señal de que algo estaba
+  // pasando entre el click y la descarga.
+  const [downloadingPdfId, setDownloadingPdfId] = useState<string | null>(null)
 
   // Project creation modal state (opened from survey creation modal)
   const [isCreateProjectModalOpen, setIsCreateProjectModalOpen] = useState(false)
@@ -87,8 +104,18 @@ function SurveysPageContent() {
   const [filterProjectId, setFilterProjectId] = useState<string | null>(null)
   const [page, setPage] = useState(1)
   const pageSize = 10
-  // Vista cards/tabla
-  const [viewType, setViewType] = useState<'table' | 'cards'>('table')
+  // Vista cards/tabla — persiste en localStorage
+  const [viewType, setViewType] = useState<'table' | 'cards'>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('surveys_viewType')
+      if (saved === 'table' || saved === 'cards') return saved
+    }
+    return 'table'
+  })
+
+  useEffect(() => {
+    localStorage.setItem('surveys_viewType', viewType)
+  }, [viewType])
 
   // Sin permisos - todos los usuarios pueden hacer todo
   // const isAdmin = user?.role === "admin"
@@ -159,7 +186,7 @@ function SurveysPageContent() {
       setLoading(false)
       return
     }
-    setProjects(projectsData || [])
+    setProjects((projectsData || []) as any)
 
     // --- Survey Fetching Logic ---
     let surveyQuery = supabase
@@ -168,6 +195,7 @@ function SurveysPageContent() {
         `
         id,
         title,
+        code,
         description,
         status,
         created_at,
@@ -263,54 +291,182 @@ function SurveysPageContent() {
     setIsCreatingSurvey(false)
   }
 
+  // AUDITORÍA (2026-08-17): "Descargar PDF" abría /api/surveys/[id]/pdf con
+  // window.open — esa ruta exige rol admin/supervisor (requireRole), así que
+  // si el usuario no tenía permiso, la pestaña nueva mostraba el JSON crudo
+  // del error ({"error": "..."}) en vez de un mensaje claro (checklist:
+  // "Mostrar errores claros de permisos... en lugar de fallar
+  // silenciosamente"). Se reemplaza por fetch + toast, y solo se dispara la
+  // descarga si la respuesta realmente es el PDF.
+  const handleDownloadPdf = async (surveyId: string, surveyTitle?: string) => {
+    setDownloadingPdfId(surveyId)
+    // El menú se cierra apenas se elige el ítem (comportamiento normal del
+    // dropdown), así que el spinner del ítem no queda visible — este toast
+    // es la señal real de "se está generando" mientras Puppeteer arranca
+    // Chromium y renderiza la encuesta completa (puede tardar >10s).
+    const loadingToast = toast({ title: "Generando PDF...", description: "Esto puede tardar unos segundos." })
+    try {
+      const res = await fetch(`/api/surveys/${surveyId}/pdf`)
+      if (!res.ok) {
+        let message = "No se pudo generar el PDF."
+        if (res.status === 401 || res.status === 403) {
+          message = "No tienes permiso para descargar el PDF de esta encuesta."
+        } else {
+          const body = await res.json().catch(() => null)
+          if (body?.error) message = body.error
+        }
+        toast({ title: "No se pudo descargar", description: message, variant: "destructive" })
+        return
+      }
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement("a")
+      a.href = url
+      a.download = `encuesta-${(surveyTitle || surveyId).replace(/[^a-z0-9]/gi, "_").substring(0, 40)}.pdf`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+    } catch (err: any) {
+      toast({
+        title: "No se pudo descargar",
+        description: err?.message || "Error de conexión al generar el PDF.",
+        variant: "destructive",
+      })
+    } finally {
+      loadingToast.dismiss()
+      setDownloadingPdfId(null)
+    }
+  }
+
   const handleDuplicateSurvey = async (surveyId: string) => {
     setLoading(true)
     setError(null)
 
-    const { data: originalSurvey, error: fetchError } = await supabase
-      .from("surveys")
-      .select("*")
-      .eq("id", surveyId)
-      .single()
+    try {
+      // 1. Obtener la encuesta original
+      const { data: originalSurvey, error: fetchError } = await supabase
+        .from("surveys")
+        .select("*")
+        .eq("id", surveyId)
+        .single()
 
-    if (fetchError) {
-      setError(fetchError.message)
-      toast({
-        title: "Error al duplicar",
-        description: `No se pudo obtener la encuesta original: ${fetchError.message}`,
-        variant: "destructive",
-      })
-      setLoading(false)
-      return
-    }
+      if (fetchError || !originalSurvey) {
+        throw new Error(fetchError?.message ?? "No se pudo obtener la encuesta original")
+      }
 
-    // Create a new survey object with a new title
-    const newSurvey = {
-      ...(originalSurvey as any),
-      id: undefined, // Let Supabase generate a new ID
-      title: `${(originalSurvey as any).title} (Copia)`,
-      created_at: undefined, // Let Supabase set new timestamp
-      updated_at: undefined, // Let Supabase set new timestamp
-      status: "draft", // Set status to draft for duplicated survey
-    }
+      // 2. Obtener secciones y preguntas de la encuesta original
+      const { data: sectionsData, error: sectionsError } = await supabase
+        .from("survey_sections")
+        .select(`
+          id, title, title_html, description, order_num, skip_logic,
+          questions (
+            id, type, text, text_html, options, required, order_num,
+            file_url, matrix_rows, matrix_cols, rating, settings,
+            display_logic, skip_logic, validation_rules,
+            question_config, matrix, comment_box, style, parent_id
+          )
+        `)
+        .eq("survey_id", surveyId)
+        .order("order_num", { ascending: true })
 
-    const { error: insertError } = await supabase.from("surveys").insert(newSurvey)
+      if (sectionsError) {
+        throw new Error(sectionsError.message)
+      }
 
-    if (insertError) {
-      setError(insertError.message)
-      toast({
-        title: "Error al duplicar",
-        description: `No se pudo duplicar la encuesta: ${insertError.message}`,
-        variant: "destructive",
-      })
-    } else {
+      // 3. Crear la nueva encuesta (sin ID, sin timestamps, en draft)
+      const { id: _id, created_at: _ca, updated_at: _ua, ...surveyFields } = originalSurvey as any
+      const newSurveyPayload = {
+        ...surveyFields,
+        title: `${originalSurvey.title} (Copia)`,
+        status: "draft",
+      }
+
+      const { data: newSurvey, error: insertSurveyError } = await supabase
+        .from("surveys")
+        .insert(newSurveyPayload)
+        .select()
+        .single()
+
+      if (insertSurveyError || !newSurvey) {
+        throw new Error(insertSurveyError?.message ?? "No se pudo crear la encuesta duplicada")
+      }
+
+      const newSurveyId = (newSurvey as any).id
+
+      // 4. Clonar secciones y preguntas manteniendo el orden
+      for (const section of (sectionsData ?? [])) {
+        const newSectionId = crypto.randomUUID()
+
+        const { error: sectionInsertError } = await (supabase as any)
+          .from("survey_sections")
+          .insert({
+            id: newSectionId,
+            survey_id: newSurveyId,
+            title: section.title,
+            title_html: (section as any).title_html ?? null,
+            description: section.description ?? null,
+            order_num: section.order_num,
+            skip_logic: section.skip_logic ?? null,
+          })
+
+        if (sectionInsertError) {
+          throw new Error(`Error al clonar sección "${section.title}": ${sectionInsertError.message}`)
+        }
+
+        // 5. Clonar preguntas de esta sección
+        const questions: any[] = (section as any).questions ?? []
+        if (questions.length > 0) {
+          const questionInserts = questions.map((q: any) => ({
+            id: crypto.randomUUID(),
+            survey_id: newSurveyId,
+            section_id: newSectionId,
+            type: q.type,
+            text: q.text ?? "",
+            text_html: q.text_html ?? null,
+            options: q.options ?? [],
+            required: q.required ?? true,
+            order_num: q.order_num,
+            file_url: q.file_url ?? null,
+            matrix_rows: q.matrix_rows ?? [],
+            matrix_cols: q.matrix_cols ?? [],
+            rating: q.rating ?? null,
+            settings: q.settings ?? {},
+            display_logic: q.display_logic ?? null,
+            skip_logic: q.skip_logic ?? null,
+            validation_rules: q.validation_rules ?? null,
+            question_config: q.question_config ?? null,
+            matrix: q.matrix ?? null,
+            comment_box: q.comment_box ?? null,
+            style: q.style ?? null,
+            parent_id: null, // no copiar referencias a preguntas de la encuesta original
+          }))
+
+          const { error: questionsInsertError } = await supabase
+            .from("questions")
+            .insert(questionInserts)
+
+          if (questionsInsertError) {
+            throw new Error(`Error al clonar preguntas de sección "${section.title}": ${questionsInsertError.message}`)
+          }
+        }
+      }
+
       toast({
         title: "Encuesta duplicada",
-        description: `La encuesta "${newSurvey.title}" ha sido creada exitosamente.`,
+        description: `"${originalSurvey.title} (Copia)" creada con ${sectionsData?.length ?? 0} sección(es) y todas sus preguntas.`,
       })
-      fetchInitialData() // Re-fetch surveys to update the list
+      fetchInitialData()
+    } catch (err: any) {
+      setError(err.message)
+      toast({
+        title: "Error al duplicar",
+        description: err.message,
+        variant: "destructive",
+      })
+    } finally {
+      setLoading(false)
     }
-    setLoading(false)
   }
 
   const handleDeleteClick = (surveyId: string) => {
@@ -367,9 +523,15 @@ function SurveysPageContent() {
           </div>
           <Button
             onClick={() => {
-              setModalSelectedCompanyId(null)
-              setModalSelectedProjectId(null)
-              setIsCreateSurveyModalOpen(true)
+              // Si hay un projectId en la URL, navegar directamente a crear encuesta
+              if (projectIdFromUrl) {
+                router.push(`/projects/${projectIdFromUrl}/create-survey`)
+              } else {
+                // Si no hay projectId, mostrar el modal de selección
+                setModalSelectedCompanyId(null)
+                setModalSelectedProjectId(null)
+                setIsCreateSurveyModalOpen(true)
+              }
             }}
             className="bg-[#18b0a4] hover:bg-[#18b0a4]/90 w-full sm:w-auto"
           >
@@ -483,9 +645,15 @@ function SurveysPageContent() {
             <p className="text-sm sm:text-base text-muted-foreground mb-4">No se encontraron encuestas para mostrar.</p>
             <Button
               onClick={() => {
-                setModalSelectedCompanyId(null)
-                setModalSelectedProjectId(null)
-                setIsCreateSurveyModalOpen(true)
+                // Si hay un projectId en la URL, navegar directamente a crear encuesta
+                if (projectIdFromUrl) {
+                  router.push(`/projects/${projectIdFromUrl}/create-survey`)
+                } else {
+                  // Si no hay projectId, mostrar el modal de selección
+                  setModalSelectedCompanyId(null)
+                  setModalSelectedProjectId(null)
+                  setIsCreateSurveyModalOpen(true)
+                }
               }}
               className="w-full sm:w-auto"
             >
@@ -515,6 +683,11 @@ function SurveysPageContent() {
                           <div className="truncate max-w-[120px] sm:max-w-[150px] lg:max-w-[200px]" title={survey.title}>
                             {survey.title}
                           </div>
+                          {/* Código interno (09/09/2026): "mostrar nombre y
+                              código interno en todas las vistas" */}
+                          {survey.code && (
+                            <div className="text-[11px] font-mono font-normal text-muted-foreground">{survey.code}</div>
+                          )}
                         </TableCell>
                         <TableCell className="text-gray-700 px-2 sm:px-4 hidden sm:table-cell">
                           <div className="truncate max-w-[100px] lg:max-w-[150px]" title={survey.projects?.name || "N/A"}>
@@ -539,49 +712,59 @@ function SurveysPageContent() {
                             {new Date(survey.created_at).toLocaleDateString()}
                           </div>
                         </TableCell>
-                        <TableCell className="flex items-center justify-center gap-1 sm:gap-2 px-2 sm:px-4">
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="text-[#18b0a4] hover:bg-[#18b0a4]/10 h-7 w-7 sm:h-8 sm:w-8 lg:h-9 lg:w-9"
-                            onClick={() => router.push(`/surveys/${survey.id}`)}
-                            title="Ver Encuesta"
-                          >
-                            <span className="sr-only">Ver Encuesta</span>
-                            <Eye className="h-3 w-3 sm:h-4 sm:w-4" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="text-[#18b0a4] hover:bg-[#18b0a4]/10 h-7 w-7 sm:h-8 sm:w-8 lg:h-9 lg:w-9"
-                            onClick={() =>
-                              router.push(`/projects/${survey.project_id}/create-survey?surveyId=${survey.id}`)
-                            }
-                            title="Editar Encuesta"
-                          >
-                            <span className="sr-only">Editar Encuesta</span>
-                            <Pencil className="h-3 w-3 sm:h-4 sm:w-4" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="text-blue-500 hover:bg-blue-500/10 h-7 w-7 sm:h-8 sm:w-8 lg:h-9 lg:w-9"
-                            onClick={() => handleDuplicateSurvey(survey.id)}
-                            title="Duplicar Encuesta"
-                          >
-                            <span className="sr-only">Duplicar Encuesta</span>
-                            <Copy className="h-3 w-3 sm:h-4 sm:w-4" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="text-red-500 hover:bg-red-500/10 h-7 w-7 sm:h-8 sm:w-8 lg:h-9 lg:w-9"
-                            onClick={() => handleDeleteClick(survey.id)}
-                            title="Eliminar Encuesta"
-                          >
-                            <span className="sr-only">Eliminar Encuesta</span>
-                            <Trash2 className="h-3 w-3 sm:h-4 sm:w-4" />
-                          </Button>
+                        <TableCell className="text-center px-2 sm:px-4">
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="text-[#18b0a4] hover:bg-[#18b0a4]/10 h-7 w-7 sm:h-8 sm:w-8 lg:h-9 lg:w-9"
+                              >
+                                <span className="sr-only">Abrir acciones</span>
+                                <MoreHorizontal className="h-4 w-4" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                              <DropdownMenuLabel>Acciones</DropdownMenuLabel>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem onClick={() => router.push(`/surveys/${survey.id}`)}>
+                                <Eye className="h-4 w-4 mr-2" /> Ver Encuesta
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                onClick={() =>
+                                  router.push(`/projects/${survey.project_id}/create-survey?surveyId=${survey.id}`)
+                                }
+                              >
+                                <Pencil className="h-4 w-4 mr-2" /> Editar Encuesta
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => router.push(`/reports?survey=${survey.id}`)}>
+                                <BarChart3 className="h-4 w-4 mr-2" /> Reporte
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => setDatabaseExportSurvey(survey)}>
+                                <Database className="h-4 w-4 mr-2" /> Base de datos
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => handleDuplicateSurvey(survey.id)}>
+                                <Copy className="h-4 w-4 mr-2" /> Duplicar Encuesta
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                disabled={downloadingPdfId === survey.id}
+                                onClick={(e) => { e.preventDefault(); handleDownloadPdf(survey.id, survey.title) }}
+                              >
+                                {downloadingPdfId === survey.id
+                                  ? <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                                  : <Download className="h-4 w-4 mr-2" />
+                                }
+                                {downloadingPdfId === survey.id ? "Generando PDF..." : "Descargar PDF"}
+                              </DropdownMenuItem>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem
+                                onClick={() => handleDeleteClick(survey.id)}
+                                className="text-red-500 focus:text-red-600"
+                              >
+                                <Trash2 className="h-4 w-4 mr-2" /> Eliminar Encuesta
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
                         </TableCell>
                       </TableRow>
                     ))}
@@ -589,31 +772,123 @@ function SurveysPageContent() {
                 </Table>
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-4 md:gap-6">
                 {paginatedSurveys.map((survey) => (
-                  <div key={survey.id} className="bg-white rounded-xl shadow border border-[#18b0a4]/20 p-4 flex flex-col gap-2">
-                    <div className="font-bold text-[#18b0a4] text-lg truncate mb-1" title={survey.title}>{survey.title}</div>
-                    <div className="text-sm text-gray-500 truncate mb-1" title={survey.projects?.name || 'N/A'}><span className="font-semibold">Proyecto:</span> {survey.projects?.name || 'N/A'}</div>
-                    <div className="text-sm text-gray-500 truncate mb-1" title={survey.projects?.companies?.name || 'N/A'}><span className="font-semibold">Empresa:</span> {survey.projects?.companies?.name || 'N/A'}</div>
-                    <div className="text-sm text-gray-700 mb-1"><span className="font-semibold">Descripción:</span> {survey.description || '-'}</div>
-                    <div className="text-sm text-gray-700 mb-1"><span className="font-semibold">Estado:</span> {survey.status === "draft" ? "Prueba" : survey.status}</div>
-                    <div className="flex items-center gap-2 text-sm text-gray-700 mb-1">
-                      <span className="font-semibold">Respuestas:</span> {survey.responses_count ?? 0}
+                  <div key={survey.id} className="bg-white rounded-xl shadow-sm hover:shadow-md transition-shadow border border-[#18b0a4]/20 p-4 sm:p-5 flex flex-col min-h-[320px]">
+                    {/* Header */}
+                    <div className="mb-4">
+                      {/* Nombre completo (04/12/2026): antes se cortaba a 30
+                          caracteres y encuestas con nombres largos no se
+                          distinguían entre sí. */}
+                      <h3 className="font-bold text-[#18b0a4] text-base sm:text-lg leading-tight mb-1 break-words">
+                        {survey.title}
+                      </h3>
+                      {/* Código interno (09/09/2026): "mostrar nombre y código
+                          interno en todas las vistas" */}
+                      {survey.code && (
+                        <p className="text-[11px] font-mono text-muted-foreground mb-2">{survey.code}</p>
+                      )}
+                      <div className="space-y-1">
+                        <p className="text-sm text-gray-600 break-words">
+                          <span className="font-medium text-gray-900">Proyecto:</span>
+                          <span className="ml-1">{survey.projects?.name || 'N/A'}</span>
+                        </p>
+                        <p className="text-sm text-gray-600 break-words">
+                          <span className="font-medium text-gray-900">Empresa:</span>
+                          <span className="ml-1">{survey.projects?.companies?.name || 'N/A'}</span>
+                        </p>
+                      </div>
                     </div>
-                    <div className="text-xs text-gray-400 mb-2">Creado: {new Date(survey.created_at).toLocaleDateString()}</div>
-                    <div className="flex gap-2 mt-auto">
-                      <Button variant="ghost" size="icon" className="text-[#18b0a4] hover:bg-[#18b0a4]/10" onClick={() => router.push(`/surveys/${survey.id}`)} title="Ver Encuesta">
-                        <Eye className="h-4 w-4" />
-                      </Button>
-                      <Button variant="ghost" size="icon" className="text-[#18b0a4] hover:bg-[#18b0a4]/10" onClick={() => router.push(`/projects/${survey.project_id}/create-survey?surveyId=${survey.id}`)} title="Editar Encuesta">
-                        <Pencil className="h-4 w-4" />
-                      </Button>
-                      <Button variant="ghost" size="icon" className="text-blue-500 hover:bg-blue-500/10" onClick={() => handleDuplicateSurvey(survey.id)} title="Duplicar Encuesta">
-                        <Copy className="h-4 w-4" />
-                      </Button>
-                      <Button variant="ghost" size="icon" className="text-red-500 hover:bg-red-500/10" onClick={() => handleDeleteClick(survey.id)} title="Eliminar Encuesta">
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
+
+                    {/* Content */}
+                    <div className="flex-1 space-y-3 mb-4">
+                      <div className="text-sm">
+                        <span className="font-medium text-gray-900">Descripción:</span>
+                        <p className="mt-1 text-gray-600 text-sm leading-relaxed">
+                          {survey.description && survey.description.length > 60 
+                            ? `${survey.description.substring(0, 60)}...` 
+                            : (survey.description || 'Sin descripción')}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center justify-between text-sm">
+                        <div>
+                          <span className="font-medium text-gray-900">Estado:</span>
+                          <span className={`ml-2 px-2 py-1 rounded-full text-xs font-medium ${
+                            survey.status === 'draft' 
+                              ? 'bg-yellow-100 text-yellow-800' 
+                              : survey.status === 'active'
+                              ? 'bg-green-100 text-green-800'
+                              : 'bg-gray-100 text-gray-800'
+                          }`}>
+                            {survey.status === "draft" ? "Borrador" : survey.status}
+                          </span>
+                        </div>
+                        <div className="text-right">
+                          <span className="font-medium text-[#18b0a4]">{survey.responses_count ?? 0}</span>
+                          <span className="text-gray-500 text-xs ml-1">respuestas</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Footer */}
+                    <div className="border-t border-gray-100 pt-4 mt-auto">
+                      <div className="flex justify-between items-center mb-3">
+                        <div className="text-xs text-gray-400">
+                          {new Date(survey.created_at).toLocaleDateString('es-ES', { 
+                            day: '2-digit', 
+                            month: '2-digit', 
+                            year: 'numeric' 
+                          })}
+                        </div>
+                      </div>
+                      
+                      {/* Menú de acciones */}
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button variant="outline" size="sm" className="w-full gap-2 text-gray-700">
+                            <MoreHorizontal className="h-4 w-4" /> Acciones
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-56">
+                          <DropdownMenuLabel>Acciones</DropdownMenuLabel>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem onClick={() => router.push(`/surveys/${survey.id}`)}>
+                            <Eye className="h-4 w-4 mr-2" /> Ver Encuesta
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            onClick={() => router.push(`/projects/${survey.project_id}/create-survey?surveyId=${survey.id}`)}
+                          >
+                            <Pencil className="h-4 w-4 mr-2" /> Editar Encuesta
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => router.push(`/reports?survey=${survey.id}`)}>
+                            <BarChart3 className="h-4 w-4 mr-2" /> Reporte
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => setDatabaseExportSurvey(survey)}>
+                            <Database className="h-4 w-4 mr-2" /> Base de datos
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => handleDuplicateSurvey(survey.id)}>
+                            <Copy className="h-4 w-4 mr-2" /> Duplicar Encuesta
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            disabled={downloadingPdfId === survey.id}
+                            onClick={(e) => { e.preventDefault(); handleDownloadPdf(survey.id, survey.title) }}
+                          >
+                            {downloadingPdfId === survey.id
+                              ? <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                              : <Download className="h-4 w-4 mr-2" />
+                            }
+                            {downloadingPdfId === survey.id ? "Generando PDF..." : "Descargar PDF"}
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            onClick={() => handleDeleteClick(survey.id)}
+                            className="text-red-500 focus:text-red-600"
+                          >
+                            <Trash2 className="h-4 w-4 mr-2" /> Eliminar Encuesta
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                     </div>
                   </div>
                 ))}
@@ -711,73 +986,86 @@ function SurveysPageContent() {
 
       {/* Create New Survey Modal */}
       <Dialog open={isCreateSurveyModalOpen} onOpenChange={setIsCreateSurveyModalOpen}>
-        <DialogContent className="sm:max-w-[425px]">
-          <DialogHeader>
-            <DialogTitle>Crear Nueva Encuesta</DialogTitle>
-            <ShadcnDialogDescription>
+        <DialogContent className="dialog-content-responsive overflow-hidden flex flex-col">
+          <DialogHeader className="text-left pb-4 flex-shrink-0">
+            <DialogTitle className="text-lg font-semibold">Crear Nueva Encuesta</DialogTitle>
+            <ShadcnDialogDescription className="text-sm text-gray-600">
               Selecciona la empresa y el proyecto para el que deseas crear la encuesta.
             </ShadcnDialogDescription>
           </DialogHeader>
-          <div className="grid gap-4 py-4">
+          <div className="space-y-4 flex-1 overflow-y-auto px-1 min-h-0">
             <div className="space-y-2">
-              <Label htmlFor="company-select">Empresa</Label>
-              <Combobox
-                options={companyOptions}
-                value={modalSelectedCompanyId || ""}
-                onValueChange={(value) => {
-                  setModalSelectedCompanyId(value)
-                }}
-                placeholder="Selecciona una empresa..."
-                searchPlaceholder="Buscar empresa..."
-                emptyMessage="No se encontraron empresas."
-              />
+              <Label htmlFor="company-select" className="text-sm font-medium">Empresa</Label>
+              <div className="relative">
+                <Combobox
+                  options={companyOptions}
+                  value={modalSelectedCompanyId || ""}
+                  onValueChange={(value) => {
+                    setModalSelectedCompanyId(value)
+                  }}
+                  placeholder="Seleccionar empresa..."
+                  searchPlaceholder="Buscar empresa..."
+                  emptyMessage="No hay empresas disponibles."
+                />
+              </div>
             </div>
             <div className="space-y-2">
-              <Label htmlFor="project-select">Proyecto</Label>
-              <Combobox
-                options={projectOptionsForModal}
-                value={modalSelectedProjectId || ""}
-                onValueChange={(value) => {
-                  setModalSelectedProjectId(value)
-                }}
-                placeholder="Selecciona un proyecto..."
-                searchPlaceholder="Buscar proyecto..."
-                emptyMessage={
-                  modalSelectedCompanyId
-                    ? "No se encontraron proyectos para esta empresa."
-                    : "Selecciona una empresa primero."
-                }
-                disabled={!modalSelectedCompanyId} // Disable if no company is selected
-              />
+              <Label htmlFor="project-select" className="text-sm font-medium">Proyecto</Label>
+              <div className="relative">
+                <Combobox
+                  options={projectOptionsForModal}
+                  value={modalSelectedProjectId || ""}
+                  onValueChange={(value) => {
+                    setModalSelectedProjectId(value)
+                  }}
+                  placeholder="Seleccionar proyecto..."
+                  searchPlaceholder="Buscar proyecto..."
+                  emptyMessage={
+                    modalSelectedCompanyId
+                      ? "No hay proyectos para esta empresa."
+                      : "Selecciona una empresa primero."
+                  }
+                  disabled={!modalSelectedCompanyId}
+                />
+              </div>
             </div>
             {modalSelectedCompanyId && !hasProjectsForSelectedCompanyInModal && (
-              <div className="text-center mt-4">
-                <p className="text-sm text-gray-600 mb-2">La empresa seleccionada no tiene proyectos.</p>
+              <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 text-center">
+                <p className="text-sm text-amber-800 mb-3">La empresa seleccionada no tiene proyectos.</p>
                 <Button
                   onClick={() => setIsCreateProjectModalOpen(true)}
                   variant="outline"
-                  className="bg-[#18b0a4] text-white hover:bg-[#18b0a4]/90"
+                  size="sm"
+                  className="bg-[#18b0a4] text-white hover:bg-[#18b0a4]/90 border-[#18b0a4]"
                 >
-                  <Plus className="h-4 w-4 mr-2" /> Crear Proyecto para esta Empresa
+                  <Plus className="h-4 w-4 mr-2" /> 
+                  <span className="whitespace-nowrap">Crear Proyecto</span>
                 </Button>
               </div>
             )}
           </div>
-          <DialogFooter className="flex flex-col sm:flex-row sm:justify-between gap-2">
-            <Button variant="outline" onClick={() => setIsCreateSurveyModalOpen(false)} className="w-full sm:w-auto">
+          <DialogFooter className="flex flex-col-reverse sm:flex-row gap-2 pt-4 border-t mt-4 flex-shrink-0">
+            <Button 
+              variant="outline" 
+              onClick={() => setIsCreateSurveyModalOpen(false)} 
+              className="w-full sm:w-auto order-2 sm:order-1"
+              size="sm"
+            >
               Cancelar
             </Button>
             <Button
               onClick={handleCreateSurvey}
               disabled={isCreatingSurvey || !modalSelectedProjectId}
-              className="bg-[#18b0a4] hover:bg-[#18b0a4]/90 w-full sm:w-auto"
+              className="bg-[#18b0a4] hover:bg-[#18b0a4]/90 w-full sm:w-auto order-1 sm:order-2"
+              size="sm"
             >
               {isCreatingSurvey ? (
                 <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Creando...
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" /> 
+                  <span className="whitespace-nowrap">Creando...</span>
                 </>
               ) : (
-                "Crear Encuesta"
+                <span className="whitespace-nowrap">Crear Encuesta</span>
               )}
             </Button>
           </DialogFooter>
@@ -793,6 +1081,11 @@ function SurveysPageContent() {
         description="¿Estás seguro de que quieres eliminar esta encuesta? Esta acción es irreversible."
         confirmText="Eliminar"
         cancelText="Cancelar"
+      />
+
+      <SurveyDatabaseExportDialog
+        survey={databaseExportSurvey}
+        onOpenChange={(open) => { if (!open) setDatabaseExportSurvey(null) }}
       />
 
       {/* Create Project Modal (opened from Survey Creation Modal) */}

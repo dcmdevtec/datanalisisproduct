@@ -1,161 +1,325 @@
 "use client"
 
+// El Dashboard muestra el mismo contenido que el tab "Resumen" de /reports
+// (mismo componente compartido SummaryContent) — filtros + KPIs + gráficos.
+// Es una página independiente (no comparte estado con /reports) porque cada
+// una filtra y hace fetch de forma autónoma — /reports sigue necesitando su
+// propio estado de filtros para sus otras 4 pestañas.
+
+import { useEffect, useState, useCallback, useMemo, Suspense } from "react"
+import { useRouter, useSearchParams } from "next/navigation"
 import { useAuth } from "@/components/auth-provider"
 import DashboardLayout from "@/components/dashboard-layout"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { BarChart3, Users, FileText, MapPin } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Download, Loader2, Tags } from "lucide-react"
+import { useToast } from "@/components/ui/use-toast"
+import { exportSummary } from "@/app/lib/export-report"
+import { SummaryContent } from "@/components/reports/summary-content"
+import type { ReportData } from "@/app/reports/shared"
 
-export default function PaginaDashboard() {
-  const { user, loading } = useAuth()
+function DashboardContent() {
+  const { user, loading: authLoading } = useAuth()
+  const router = useRouter()
+  const searchParams = useSearchParams()
+  const { toast } = useToast()
+  const [loading, setLoading] = useState(true)
+  const [exporting, setExporting] = useState(false)
+  const [data, setData] = useState<ReportData | null>(null)
 
-  // Solo mostrar loading si está cargando
-  if (loading) {
+  // Si se llegó desde "Ver reporte" de una encuesta puntual (?survey=<id>),
+  // esa encuesta ya está decidida — no tiene sentido mostrar los filtros de
+  // Empresa/Proyecto/Encuesta (ni dejar que se cambien), y el nombre de la
+  // encuesta se muestra como encabezado principal de la página.
+  const scopedSurveyId = searchParams.get("survey")
+  const isScoped = !!scopedSurveyId
+
+  const [selectedCompany, setSelectedCompany] = useState<string>("all")
+  const [selectedProject, setSelectedProject] = useState<string>("all")
+  // Lazy initializer para no disparar un fetch inicial con survey="all" que
+  // compita en carrera con el fetch filtrado (ver misma corrección en /reports).
+  const [selectedSurvey, setSelectedSurvey] = useState<string>(() => searchParams.get("survey") || "all")
+  const [selectedSurveyor, setSelectedSurveyor] = useState<string>("all")
+  const [selectedSupervisor, setSelectedSupervisor] = useState<string>("all")
+  const [selectedCoordinator, setSelectedCoordinator] = useState<string>("all")
+  const [selectedTipo, setSelectedTipo] = useState<string>("all")
+  const [dateFrom, setDateFrom] = useState<string>("")
+  const [dateTo, setDateTo] = useState<string>("")
+
+  useEffect(() => {
+    if (!authLoading && !user) {
+      router.push("/login")
+    }
+  }, [user, authLoading, router])
+
+  useEffect(() => {
+    const surveyParam = searchParams.get("survey")
+    if (surveyParam) setSelectedSurvey(surveyParam)
+  }, [searchParams])
+
+  const handleCompanyChange = (v: string) => {
+    setSelectedCompany(v)
+    setSelectedProject("all")
+    setSelectedSurvey("all")
+  }
+  const handleProjectChange = (v: string) => {
+    setSelectedProject(v)
+    setSelectedSurvey("all")
+  }
+
+  const filteredProjects = data?.projects?.filter(
+    (p) => selectedCompany === "all" || p.companyId === selectedCompany
+  ) ?? []
+  const filteredSurveys = data?.surveys?.filter((s) => {
+    if (selectedSurvey !== "all") return true
+    if (selectedProject !== "all") return s.projectId === selectedProject
+    if (selectedCompany !== "all") {
+      const projIds = filteredProjects.map((p) => p.id)
+      return projIds.includes(s.projectId)
+    }
+    return true
+  }) ?? []
+
+  const filterParams = useMemo(() => {
+    const params = new URLSearchParams({
+      company: selectedCompany,
+      project: selectedProject,
+      survey: selectedSurvey,
+      surveyor: selectedSurveyor,
+      supervisor: selectedSupervisor,
+      coordinator: selectedCoordinator,
+      tipo: selectedTipo,
+    })
+    if (dateFrom) params.set("dateFrom", dateFrom)
+    if (dateTo) params.set("dateTo", dateTo)
+    return params
+  }, [selectedCompany, selectedProject, selectedSurvey, selectedSurveyor, selectedSupervisor, selectedCoordinator, selectedTipo, dateFrom, dateTo])
+
+  const fetchData = useCallback(async () => {
+    if (!user) return
+    setLoading(true)
+    try {
+      const res = await fetch(`/api/reports?${filterParams}`)
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          throw new Error("No tienes permiso para ver estos reportes.")
+        }
+        const body = await res.json().catch(() => null)
+        throw new Error(body?.error || `No se pudieron cargar los datos (HTTP ${res.status}).`)
+      }
+      const json = await res.json()
+      setData(json)
+    } catch (err: any) {
+      toast({ title: "Error", description: err?.message || "No se pudieron cargar los datos", variant: "destructive" })
+    } finally {
+      setLoading(false)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, filterParams.toString(), toast])
+
+  useEffect(() => {
+    fetchData()
+  }, [fetchData])
+
+  const handleExport = async () => {
+    if (!data) return
+    setExporting(true)
+    try {
+      const periodLabel = dateFrom || dateTo ? `${dateFrom || "inicio"}_a_${dateTo || "hoy"}` : "todo"
+      await exportSummary(data, periodLabel)
+      toast({ title: "Exportado", description: "El resumen se descargó correctamente" })
+    } catch (err: any) {
+      toast({
+        title: "Error",
+        description: err?.message ? `No se pudo exportar: ${err.message}` : "No se pudo exportar el resumen",
+        variant: "destructive",
+      })
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  if (authLoading || !user) {
     return <div className="flex h-screen items-center justify-center">Cargando...</div>
   }
 
-  // Si no hay usuario, el middleware se encargará de la redirección
-  // No necesitamos manejar redirecciones aquí
-  if (!user) {
-    return null
-  }
-
-  // Obtener el rol correctamente
-  const userRole = user.user_metadata?.role || user.app_metadata?.role
-  
-  // Solo mostrar información de debug en desarrollo
-  if (process.env.NODE_ENV === 'development') {
-    console.log('🔍 Debug - Usuario:', {
-      email: user.email,
-      role: userRole,
-      user_metadata: user.user_metadata,
-      app_metadata: user.app_metadata
-    })
-  }
-
-
+  const scopedSurveyTitle = isScoped ? data?.surveys?.find((s) => s.id === scopedSurveyId)?.title : null
 
   return (
     <DashboardLayout>
-      <div className="p-4 md:p-6">
-        <div className="flex flex-col md:flex-row md:justify-between md:items-center mb-6 gap-4">
-          <h1 className="text-2xl md:text-3xl font-bold">Panel de Control</h1>
-          <div className="flex items-center gap-2">
-            {process.env.NODE_ENV === 'development' && (
-              <div className="text-sm text-muted-foreground bg-muted px-3 py-1 rounded">
-                Rol: {userRole || 'Sin rol'}
-              </div>
-            )}
-            <div className="text-sm text-muted-foreground bg-muted px-3 py-1 rounded">
-              Usuario: {user?.email}
-            </div>
+      <div className="p-6">
+        <div className="flex flex-col gap-4 mb-6">
+          <div>
+            <h1 className="text-3xl font-bold">{scopedSurveyTitle || "Dashboard"}</h1>
+            <p className="text-muted-foreground">
+              {isScoped ? "Resumen de esta encuesta" : "Visualiza y analiza los datos recopilados"}
+            </p>
           </div>
+
+          {/* ── Filtros globales — Empresa/Proyecto/Encuesta se ocultan cuando
+              ya se llegó con una encuesta puntual decidida (?survey=) ── */}
+          <div className="flex flex-col sm:flex-row gap-2 flex-wrap items-end">
+            {!isScoped && (
+              <>
+                <div className="flex flex-col gap-1">
+                  <Label className="text-xs text-muted-foreground">Empresa</Label>
+                  <Select value={selectedCompany} onValueChange={handleCompanyChange}>
+                    <SelectTrigger className="w-full sm:w-[160px]">
+                      <SelectValue placeholder="Empresa" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">Todas las empresas</SelectItem>
+                      {data?.companies?.map((c) => (
+                        <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <Label className="text-xs text-muted-foreground">Proyecto</Label>
+                  <Select value={selectedProject} onValueChange={handleProjectChange}>
+                    <SelectTrigger className="w-full sm:w-[160px]">
+                      <SelectValue placeholder="Proyecto" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">Todos los proyectos</SelectItem>
+                      {filteredProjects.map((p) => (
+                        <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <Label className="text-xs text-muted-foreground">Encuesta</Label>
+                  <Select value={selectedSurvey} onValueChange={setSelectedSurvey}>
+                    <SelectTrigger className="w-full sm:w-[180px]">
+                      <SelectValue placeholder="Encuesta" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">Todas las encuestas</SelectItem>
+                      {filteredSurveys.map((s) => (
+                        <SelectItem key={s.id} value={s.id}>{s.title}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </>
+            )}
+            <div className="flex flex-col gap-1">
+              <Label className="text-xs text-muted-foreground">Encuestador</Label>
+              <Select value={selectedSurveyor} onValueChange={setSelectedSurveyor}>
+                <SelectTrigger className="w-full sm:w-[160px]">
+                  <SelectValue placeholder="Encuestador" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Todos</SelectItem>
+                  {data?.surveyors?.map((s) => (
+                    <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            {/* Ítem "Asignación de personal" (acta 05/10/2026): "no debo ver
+                mas nada" — mismo criterio que app/reports/page.tsx (el
+                backend fuerza el propio id de un supervisor/coordinador
+                sobre estos dos filtros sin importar qué venga en la URL). */}
+            {(!data?.viewerRole || data.viewerRole === "admin") && (
+              <>
+            <div className="flex flex-col gap-1">
+              <Label className="text-xs text-muted-foreground">Supervisor</Label>
+              <Select value={selectedSupervisor} onValueChange={setSelectedSupervisor}>
+                <SelectTrigger className="w-full sm:w-[160px]">
+                  <SelectValue placeholder="Supervisor" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Todos</SelectItem>
+                  {data?.supervisors?.map((s) => (
+                    <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label className="text-xs text-muted-foreground">Coordinador</Label>
+              <Select value={selectedCoordinator} onValueChange={setSelectedCoordinator}>
+                <SelectTrigger className="w-full sm:w-[160px]">
+                  <SelectValue placeholder="Coordinador" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Todos</SelectItem>
+                  {data?.coordinators?.map((c) => (
+                    <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+              </>
+            )}
+            <div className="flex flex-col gap-1">
+              <Label className="text-xs text-muted-foreground">Tipo de encuesta</Label>
+              <Select value={selectedTipo} onValueChange={setSelectedTipo}>
+                <SelectTrigger className="w-full sm:w-[160px]">
+                  <SelectValue placeholder="Tipo" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Todas</SelectItem>
+                  <SelectItem value="efectiva">Efectiva</SelectItem>
+                  <SelectItem value="incidencia">Incidencia</SelectItem>
+                  <SelectItem value="abandonada">Abandonada</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label className="text-xs text-muted-foreground">Desde</Label>
+              <Input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="w-full sm:w-[150px]" />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label className="text-xs text-muted-foreground">Hasta</Label>
+              <Input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="w-full sm:w-[150px]" />
+            </div>
+            {(dateFrom || dateTo || selectedSurveyor !== "all" || selectedSupervisor !== "all" || selectedCoordinator !== "all" || selectedTipo !== "all") && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => { setDateFrom(""); setDateTo(""); setSelectedSurveyor("all"); setSelectedSupervisor("all"); setSelectedCoordinator("all"); setSelectedTipo("all") }}
+              >
+                Limpiar filtros
+              </Button>
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground flex items-center gap-1.5">
+            <Tags className="h-3 w-3" />
+            &quot;Efectiva / Incidencia / Abandonada&quot; se calcula automáticamente a partir del estado de la respuesta mientras la app no envíe la clasificación completa.
+          </p>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 md:gap-6 mb-8">
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-sm font-medium">Encuestas Totales</CardTitle>
-              <FileText className="h-4 w-4 text-muted-foreground" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold">24</div>
-              <p className="text-xs text-muted-foreground">+10% respecto al mes pasado</p>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-sm font-medium">Encuestadores Activos</CardTitle>
-              <Users className="h-4 w-4 text-muted-foreground" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold">12</div>
-              <p className="text-xs text-muted-foreground">+2 nuevos esta semana</p>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-sm font-medium">Respuestas</CardTitle>
-              <BarChart3 className="h-4 w-4 text-muted-foreground" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold">1,234</div>
-              <p className="text-xs text-muted-foreground">+24% respecto a la semana pasada</p>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-sm font-medium">Zonas Activas</CardTitle>
-              <MapPin className="h-4 w-4 text-muted-foreground" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold">8</div>
-              <p className="text-xs text-muted-foreground">+1 nueva zona esta semana</p>
-            </CardContent>
-          </Card>
+        <div className="flex justify-end">
+          <Button variant="outline" size="sm" className="gap-2" onClick={handleExport} disabled={exporting}>
+            {exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+            {exporting ? "Exportando..." : "Descargar PDF"}
+          </Button>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <Card>
-            <CardHeader>
-              <CardTitle>Actividad Reciente</CardTitle>
-              <CardDescription>Últimas acciones en la plataforma</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="space-y-4">
-                {[
-                  { user: "María López", action: "Completó encuesta en Zona A", time: "Hace 10 minutos" },
-                  { user: "Juan Pérez", action: "Inició nueva encuesta", time: "Hace 25 minutos" },
-                  { user: "Usuario Admin", action: "Creó nueva plantilla de encuesta", time: "Hace 1 hora" },
-                  { user: "Sara Gómez", action: "Exportó resultados a Excel", time: "Hace 2 horas" },
-                  { user: "Carlos Rodríguez", action: "Asignado a nueva zona", time: "Hace 3 horas" },
-                ].map((actividad, i) => (
-                  <div key={i} className="flex items-start gap-4 pb-4 border-b last:border-0">
-                    <div className="rounded-full bg-primary/10 p-2">
-                      <Users className="h-4 w-4 text-primary" />
-                    </div>
-                    <div className="space-y-1">
-                      <p className="text-sm font-medium">{actividad.user}</p>
-                      <p className="text-sm text-muted-foreground">{actividad.action}</p>
-                      <p className="text-xs text-muted-foreground">{actividad.time}</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>Tasa de Finalización de Encuestas</CardTitle>
-              <CardDescription>Desempeño por zona</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="space-y-4">
-                {[
-                  { zone: "Zona A", completion: 85 },
-                  { zone: "Zona B", completion: 72 },
-                  { zone: "Zona C", completion: 64 },
-                  { zone: "Zona D", completion: 92 },
-                  { zone: "Zona E", completion: 45 },
-                ].map((zona, i) => (
-                  <div key={i} className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <p className="text-sm font-medium">{zona.zone}</p>
-                      <p className="text-sm font-medium">{zona.completion}%</p>
-                    </div>
-                    <div className="h-2 w-full bg-muted rounded-full overflow-hidden">
-                      <div className="h-full bg-primary" style={{ width: `${zona.completion}%` }} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </CardContent>
-          </Card>
-        </div>
+        {loading ? (
+          <div className="flex justify-center items-center h-64">
+            <Loader2 className="h-8 w-8 animate-spin text-primary" />
+          </div>
+        ) : (
+          <div id="export-summary" className="mt-6">
+            <SummaryContent data={data} />
+          </div>
+        )}
       </div>
     </DashboardLayout>
+  )
+}
+
+export default function DashboardPage() {
+  return (
+    <Suspense fallback={<div>Cargando...</div>}>
+      <DashboardContent />
+    </Suspense>
   )
 }

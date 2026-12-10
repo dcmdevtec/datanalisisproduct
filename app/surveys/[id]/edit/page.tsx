@@ -1,10 +1,11 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useState, useRef, useCallback } from "react"
 import { useRouter, useParams } from "next/navigation"
 import { useAuth } from "@/components/auth-provider"
 import DashboardLayout from "@/components/dashboard-layout"
 import { Button } from "@/components/ui/button"
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { Label } from "@/components/ui/label"
@@ -31,6 +32,7 @@ type Question = {
   required: boolean
   image?: string | null
   matrixCols?: string[]
+  rating?: number | null
   config?: {
     dropdownMulti?: boolean;
     matrixCellType?: string;
@@ -58,12 +60,13 @@ export default function EditSurveyPage() {
   const [questions, setQuestions] = useState<Question[]>([])
   const [settings, setSettings] = useState<Settings>({
     collectLocation: true,
-    allowAudio: false,
+    allowAudio: true,
     offlineMode: true,
     distributionMethods: ["app"],
   })
   const [showQuill, setShowQuill] = useState<{ [id: string]: boolean }>({})
   const [showConfig, setShowConfig] = useState<{ [id: string]: boolean }>({})
+  const titleSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // Funciones para manejar el estado de los modales de manera segura
   const openQuillEditor = (questionId: string) => {
@@ -84,12 +87,15 @@ export default function EditSurveyPage() {
 
   useEffect(() => {
     const fetchSurvey = async () => {
-      const { id } = params
-      const { data: survey, error: surveyError } = await supabase
+      const id = params.id as string
+      const { data: surveyData, error: surveyError } = await supabase
         .from("surveys")
         .select("*")
         .eq("id", id)
         .single()
+
+      const survey = surveyData as any
+
       if (surveyError) {
         setError(surveyError.message)
         return
@@ -120,6 +126,26 @@ export default function EditSurveyPage() {
     if (user && params.id) fetchSurvey()
   }, [user, params.id])
 
+  // Auto-guarda título y descripción en background 1.5s después de que el usuario
+  // deja de escribir, sin navegar fuera de la página.
+  useEffect(() => {
+    if (!params.id || !surveyTitle.trim()) return
+    if (titleSaveTimerRef.current) clearTimeout(titleSaveTimerRef.current)
+    titleSaveTimerRef.current = setTimeout(async () => {
+      try {
+        await supabase
+          .from("surveys")
+          .update({ title: surveyTitle, description: surveyDescription })
+          .eq("id", String(params.id))
+      } catch (e) {
+        // Error silencioso — el usuario puede guardar manualmente si algo falla
+        console.warn("Auto-save de título falló:", e)
+      }
+    }, 1500)
+    return () => { if (titleSaveTimerRef.current) clearTimeout(titleSaveTimerRef.current) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [surveyTitle, surveyDescription, params.id])
+
   if (loading) {
     return <div className="flex h-screen items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>
   }
@@ -134,7 +160,7 @@ export default function EditSurveyPage() {
       type: "text",
       text: "",
       options: [],
-      required: false,
+      required: true,
       image: null,
       matrixCols: ["Columna 1"],
     }
@@ -158,9 +184,9 @@ export default function EditSurveyPage() {
       questions.map((q) =>
         q.id === questionId
           ? {
-              ...q,
-              options: q.options.map((opt, idx) => (idx === optionIndex ? value : opt)),
-            }
+            ...q,
+            options: q.options.map((opt, idx) => (idx === optionIndex ? value : opt)),
+          }
           : q,
       ),
     )
@@ -170,9 +196,9 @@ export default function EditSurveyPage() {
       questions.map((q) =>
         q.id === questionId
           ? {
-              ...q,
-              options: q.options.filter((_, idx) => idx !== optionIndex),
-            }
+            ...q,
+            options: q.options.filter((_, idx) => idx !== optionIndex),
+          }
           : q,
       ),
     )
@@ -235,11 +261,14 @@ export default function EditSurveyPage() {
           deadline,
           settings,
         })
-        .eq("id", params.id)
+        .eq("id", String(params.id))
       if (surveyError) throw surveyError
-      // Actualizar preguntas: borrar y reinsertar (simple)
-      await supabase.from("questions").delete().eq("survey_id", params.id)
-      const questionsToInsert = questions.map((q, idx) => ({
+      // BUGFIX: el patrón DELETE+INSERT sin transacción es destructivo.
+      // Si el INSERT falla (sesión expirada, red, timeout), las preguntas quedaban
+      // borradas permanentemente. Cambiamos a UPSERT por pregunta + eliminación
+      // de preguntas que ya no existen, manteniendo las que sí.
+      const questionsToUpsert = questions.map((q, idx) => ({
+        id: q.id, // UUID necesario para upsert
         survey_id: params.id,
         type: q.type,
         text: q.text,
@@ -254,11 +283,20 @@ export default function EditSurveyPage() {
         style: {},
         parent_id: null,
       }))
-      if (questionsToInsert.length > 0) {
-        const { error: questionsError } = await supabase
+      if (questionsToUpsert.length > 0) {
+        const { error: questionsError } = await (supabase as any)
           .from("questions")
-          .insert(questionsToInsert)
+          .upsert(questionsToUpsert, { onConflict: 'id' })
         if (questionsError) throw questionsError
+      }
+      // Eliminar solo las preguntas que fueron borradas por el usuario (no están en el array actual)
+      const currentIds = questionsToUpsert.map(q => q.id).filter(Boolean)
+      if (currentIds.length > 0) {
+        await supabase
+          .from("questions")
+          .delete()
+          .eq("survey_id", String(params.id))
+          .not("id", "in", `(${currentIds.join(",")})`)
       }
       toast({
         title: "Encuesta actualizada",
@@ -279,14 +317,27 @@ export default function EditSurveyPage() {
 
   const renderQuestionEditor = (question: Question): React.ReactElement => {
     // Imagen
-    const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
       if (file) {
-        const reader = new FileReader();
-        reader.onload = (ev) => {
-          updateQuestion(question.id, "image", ev.target?.result as string);
-        };
-        reader.readAsDataURL(file);
+        try {
+          const { uploadImage, generateUniqueFileName, getExtensionFromMimeType, resizeImage } = await import('@/lib/supabase-storage');
+
+          const resized = await resizeImage(file, 800, 600);
+          const extension = getExtensionFromMimeType(file.type);
+          const fileName = generateUniqueFileName(`question_${question.id}`, extension);
+
+          const publicUrl = await uploadImage('survey-images', `${question.id}/${fileName}`, resized);
+
+          updateQuestion(question.id, "image", publicUrl);
+        } catch (error: any) {
+          console.error('Error uploading image:', error);
+          toast({
+            title: "Error",
+            description: `No se pudo subir la imagen: ${error.message}`,
+            variant: "destructive",
+          });
+        }
       }
     };
     const matrixRows = question.options?.length ? question.options : ["Fila 1"];
@@ -298,8 +349,9 @@ export default function EditSurveyPage() {
           <div className="space-y-1.5">
             <div className="flex flex-col sm:flex-row items-start sm:items-center gap-2">
               <Grip className="h-5 w-5 text-muted-foreground cursor-move" />
-              <Select value={question.type} onValueChange={(value) => updateQuestion(question.id, "type", value)}>
-                <SelectTrigger className="w-full sm:w-[220px]">
+              <div className="flex items-center gap-2">
+                <Select value={question.type} onValueChange={(value) => updateQuestion(question.id, "type", value)}>
+                  <SelectTrigger className="w-full sm:w-[220px]">
                   <SelectValue placeholder="Tipo de pregunta" />
                 </SelectTrigger>
                 <SelectContent>
@@ -317,7 +369,20 @@ export default function EditSurveyPage() {
                   <SelectItem value="likert">Likert</SelectItem>
                   <SelectItem value="conditional">Condicional / Lógica</SelectItem>
                 </SelectContent>
-              </Select>
+                </Select>
+
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button size="sm" variant="ghost">Presets ▾</Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent>
+                    <DropdownMenuItem onClick={() => updateQuestion(question.id, "options", ["Si", "No"]) }>Si / No</DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => updateQuestion(question.id, "options", ["Totalmente en desacuerdo","En desacuerdo","Neutral","De acuerdo","Totalmente de acuerdo"]) }>Acuerdo</DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => updateQuestion(question.id, "options", ["Muy insatisfecho","Insatisfecho","Neutral","Satisfecho","Muy satisfecho"]) }>Satisfacción</DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => updateQuestion(question.id, "options", ["Nunca","Rara vez","A veces","A menudo","Siempre"]) }>Frecuencia</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
             </div>
           </div>
           <Button variant="ghost" size="icon" onClick={() => removeQuestion(question.id)}>
@@ -331,12 +396,12 @@ export default function EditSurveyPage() {
               <div className="flex-1">
                 <div className="border rounded p-2 bg-background text-foreground min-h-[48px]" dangerouslySetInnerHTML={{ __html: question.text || '<span class="text-muted-foreground">Haz click en editar formato</span>' }} />
               </div>
-                             <Button size="sm" variant="outline" onClick={() => openQuillEditor(question.id)}>Editar formato</Button>
-               <Button size="sm" variant="secondary" onClick={() => openConfigEditor(question.id)}>Configuración avanzada</Button>
+              <Button size="sm" variant="outline" onClick={() => openQuillEditor(question.id)}>Editar formato</Button>
+              <Button size="sm" variant="secondary" onClick={() => openConfigEditor(question.id)}>Configuración avanzada</Button>
             </div>
-                         <Dialog open={!!showQuill[question.id]} onOpenChange={open => {
-               if (!open) closeQuillEditor(question.id)
-             }}>
+            <Dialog open={!!showQuill[question.id]} onOpenChange={open => {
+              if (!open) closeQuillEditor(question.id)
+            }}>
               {showQuill[question.id] && (
                 <div className="fixed inset-0 bg-black/40 dark:bg-black/60 z-50 flex items-center justify-center">
                   <div className="rounded-lg shadow-lg p-6 w-full max-w-2xl bg-background text-foreground">
@@ -348,16 +413,16 @@ export default function EditSurveyPage() {
                       onChange={html => updateQuestion(question.id, "text", html)}
                       autofocus
                     />
-                                         <div className="flex justify-end mt-4">
-                       <Button onClick={() => closeQuillEditor(question.id)}>Cerrar</Button>
-                     </div>
+                    <div className="flex justify-end mt-4">
+                      <Button onClick={() => closeQuillEditor(question.id)}>Cerrar</Button>
+                    </div>
                   </div>
                 </div>
               )}
             </Dialog>
-                         <Dialog open={!!showConfig[question.id]} onOpenChange={open => {
-               if (!open) closeConfigEditor(question.id)
-             }}>
+            <Dialog open={!!showConfig[question.id]} onOpenChange={open => {
+              if (!open) closeConfigEditor(question.id)
+            }}>
               {showConfig[question.id] && (
                 <div className="fixed inset-0 bg-black bg-opacity-40 z-50 flex items-center justify-center">
                   <div className="bg-white rounded-lg shadow-lg p-6 w-full max-w-lg">
@@ -403,9 +468,9 @@ export default function EditSurveyPage() {
                       </div>
                     )}
                     {/* Aquí puedes agregar más configuraciones para otros tipos */}
-                                         <div className="flex justify-end mt-4">
-                       <Button onClick={() => closeConfigEditor(question.id)}>Cerrar</Button>
-                     </div>
+                    <div className="flex justify-end mt-4">
+                      <Button onClick={() => closeConfigEditor(question.id)}>Cerrar</Button>
+                    </div>
                   </div>
                 </div>
               )}

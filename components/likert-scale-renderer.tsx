@@ -110,69 +110,153 @@ export function LikertScaleRenderer({ question, value, onChange, disabled = fals
   }
 
   const renderHorizontalScale = () => {
-    const range = config.max - config.min + 1
+    const range = config.max - config.min
+    const steps = range / config.step
     const showCenter = config.labels.center && range > 2
+
+    // 🐛 DEBUG: Ver configuración recibida
+    console.log('🎯 LIKERT CONFIG:', {
+      min: config.min,
+      max: config.max,
+      step: config.step,
+      showZero: config.showZero,
+      labels: config.labels,
+      range,
+      steps
+    })
+
+    // Generar SOLO los puntos que tienen labels configurados
+    const points: number[] = []
     
+    // Si showZero, agregar 0 primero (siempre tiene label)
+    if (config.showZero) {
+      points.push(0)
+    }
+    
+    // Agregar puntos que tienen labels configurados
+    // Left label (siempre en config.min)
+    if (config.labels.left) {
+      points.push(config.min)
+    }
+    
+    // Center label (en el punto medio si existe)
+    if (config.labels.center && showCenter) {
+      const centerValue = Math.ceil((config.min + config.max) / 2)
+      if (!points.includes(centerValue)) {
+        points.push(centerValue)
+      }
+    }
+    
+    // Right label (siempre en config.max)
+    if (config.labels.right) {
+      if (!points.includes(config.max)) {
+        points.push(config.max)
+      }
+    }
+    
+    // Ordenar los puntos
+    points.sort((a, b) => a - b)
+
+    console.log('🎯 PUNTOS GENERADOS:', points)
+
+    // Función para calcular la posición real en porcentaje basada en el valor
+    const getPointPosition = (pointValue: number): number => {
+      const min = config.showZero ? 0 : config.min;
+      const max = config.max;
+      return ((pointValue - min) / (max - min)) * 100;
+    };
+
+    const getPointColor = (pointValue: number) => {
+      if (localValue === null) return 'bg-gray-300'
+      if (pointValue === localValue) return `bg-green-500` // Color más brillante para el seleccionado
+      if (pointValue < localValue) return `bg-green-400`
+      return 'bg-gray-300'
+    }
+
     return (
-      <div className="space-y-4">
-        {/* Control deslizante */}
-        <div className="px-2">
-          <Slider
-            value={localValue !== null ? [localValue] : undefined}
-            onValueChange={(values) => handleValueChange(values[0] || null)}
-            min={config.showZero ? 0 : config.min}
-            max={config.max}
-            step={config.step}
-            disabled={disabled}
-            className={`w-full ${getSliderSize()}`}
-            style={{
-              '--slider-color': config.appearance.color,
-            } as React.CSSProperties}
-          />
+      <div className="space-y-4 sm:space-y-6">
+        {/* Control deslizante visual con puntos */}
+        <div className="relative flex items-center">
+          <div className="h-1 flex-grow bg-gray-200 rounded-full">
+            <div 
+              className="h-1 rounded-full transition-all duration-200"
+              style={{ 
+                backgroundColor: config.appearance.color,
+                width: localValue !== null 
+                  ? `${getPointPosition(localValue)}%` 
+                  : '0%'
+              }}
+            ></div>
+          </div>
+          <div className="absolute w-full h-5 top-1/2 -translate-y-1/2">
+            {points.map((point) => (
+              <button
+                key={point}
+                type="button"
+                onClick={() => handleValueChange(point)}
+                className={`
+                  w-5 h-5 rounded-full flex items-center justify-center 
+                  transition-all duration-150 ease-in-out
+                  focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500
+                  ${getPointColor(point)}
+                  ${localValue === point ? 'transform scale-125 shadow-lg' : 'hover:scale-110'}
+                `}
+                style={{
+                  position: 'absolute',
+                  left: `${getPointPosition(point)}%`,
+                  transform: 'translateX(-50%)'
+                }}
+                disabled={disabled}
+              >
+                {config.showNumbers && (
+                  <span className={`text-xs ${localValue === point ? 'text-white font-bold' : 'text-gray-600'}`}>
+                    {/* No mostramos el número dentro del punto para no sobrecargar */}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* Etiquetas y números */}
-        <div className="flex justify-between items-end text-sm">
-          {config.showZero && (
-            <div className="text-center flex-1">
-              <div className={`font-bold ${getSizeClasses()}`}>0</div>
-              <div className="text-xs text-gray-600 max-w-[80px] mx-auto">
-                {config.zeroLabel}
-              </div>
-            </div>
-          )}
-          
-          <div className="text-center flex-1">
-            <div className={`font-bold ${getSizeClasses()}`}>{config.min}</div>
-            <div className="text-xs text-gray-600 max-w-[80px] mx-auto">
-              {config.labels.left}
-            </div>
-          </div>
+        <div className="relative w-full" style={{ minHeight: '40px' }}>
+          {points.map((point) => {
+            let label = ''
+            if (point === 0 && config.showZero) label = config.zeroLabel
+            if (point === config.min) label = config.labels.left
+            if (showCenter && point === Math.ceil((config.min + config.max) / 2)) label = config.labels.center || ''
+            if (point === config.max) label = config.labels.right
 
-          {showCenter && (
-            <div className="text-center flex-1">
-              <div className={`font-bold ${getSizeClasses()}`}>
-                {Math.ceil((config.min + config.max) / 2)}
+            return (
+              <div 
+                key={point} 
+                className="absolute text-center"
+                style={{
+                  left: `${getPointPosition(point)}%`,
+                  transform: 'translateX(-50%)',
+                  maxWidth: '70px'
+                }}
+              >
+                {config.showNumbers && (
+                  <div className={`font-bold ${getSizeClasses()} ${localValue === point ? 'text-green-600' : ''}`}>
+                    {point}
+                  </div>
+                )}
+                {config.showLabels && label && (
+                  <div className="text-[10px] sm:text-xs text-gray-600 max-w-[60px] sm:max-w-[80px] mx-auto mt-0.5 sm:mt-1 break-words leading-tight">
+                    {label}
+                  </div>
+                )}
               </div>
-              <div className="text-xs text-gray-600 max-w-[80px] mx-auto">
-                {config.labels.center}
-              </div>
-            </div>
-          )}
-
-          <div className="text-center flex-1">
-            <div className={`font-bold ${getSizeClasses()}`}>{config.max}</div>
-            <div className="text-xs text-gray-600 max-w-[80px] mx-auto">
-              {config.labels.right}
-            </div>
-          </div>
+            )
+          })}
         </div>
 
         {/* Valor seleccionado */}
         {config.appearance.showValue && localValue !== null && (
-          <div className="text-center">
-            <Badge variant="outline" className="text-lg px-4 py-2">
-              Valor seleccionado: {localValue}
+          <div className="text-center pt-2">
+            <Badge variant="outline" className="text-sm sm:text-lg px-3 sm:px-4 py-1.5 sm:py-2 border-green-500 bg-green-50">
+              Valor seleccionado: <span className="font-bold ml-1 sm:ml-2">{localValue}</span>
             </Badge>
           </div>
         )}
@@ -188,19 +272,43 @@ export function LikertScaleRenderer({ question, value, onChange, disabled = fals
       <div className="flex items-center space-x-4">
         {/* Control deslizante vertical */}
         <div className="py-2">
-          <Slider
-            value={localValue !== null ? [localValue] : undefined}
-            onValueChange={(values) => handleValueChange(values[0] || null)}
-            min={config.showZero ? 0 : config.min}
-            max={config.max}
-            step={config.step}
-            disabled={disabled}
-            orientation="vertical"
-            className={`h-32 ${getSliderSize()}`}
-            style={{
-              '--slider-color': config.appearance.color,
-            } as React.CSSProperties}
-          />
+          {/* Función helper para forzar snapping al step más cercano */}
+          {(() => {
+            const min = config.showZero ? 0 : config.min;
+            const snapToStep = (rawValue: number): number => {
+              const rounded = Math.round((rawValue - min) / config.step) * config.step + min;
+              return Math.max(min, Math.min(config.max, rounded));
+            };
+            
+            return (
+              <Slider
+                value={localValue !== null ? [localValue] : undefined}
+                onValueChange={(values) => {
+                  const rawValue = values[0];
+                  if (rawValue !== undefined) {
+                    const snappedValue = snapToStep(rawValue);
+                    handleValueChange(snappedValue);
+                  }
+                }}
+                onValueCommit={(values) => {
+                  const rawValue = values[0];
+                  if (rawValue !== undefined) {
+                    const snappedValue = snapToStep(rawValue);
+                    handleValueChange(snappedValue);
+                  }
+                }}
+                min={min}
+                max={config.max}
+                step={config.step}
+                disabled={disabled}
+                orientation="vertical"
+                className={`h-32 ${getSliderSize()}`}
+                style={{
+                  '--slider-color': config.appearance.color,
+                } as React.CSSProperties}
+              />
+            );
+          })()}
         </div>
 
         {/* Etiquetas verticales */}

@@ -5,7 +5,7 @@ import { useRouter, useParams } from "next/navigation"
 import { useAuth } from "@/components/auth-provider"
 import DashboardLayout from "@/components/dashboard-layout"
 import { Button } from "@/components/ui/button"
-import { ArrowLeft, Building2, Copy, Loader2, Pencil, Plus, Settings, Eye, BarChart3 } from "lucide-react"
+import { ArrowLeft, Building2, Copy, Loader2, Pencil, Plus, Settings, Eye, BarChart3, Download } from "lucide-react"
 import { useToast } from "@/components/ui/use-toast"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { supabase } from "@/lib/supabase-browser"
@@ -78,11 +78,11 @@ export default function ProjectDetailPage() {
         const { data: projectData, error: projectError } = await supabase
           .from("projects")
           .select("*, companies(name, logo)")
-          .eq("id", params.id)
+          .eq("id", String(params.id))
           .single()
 
         if (projectError) throw projectError
-        setProject(projectData)
+        setProject(projectData as any)
 
         // Fetch surveys for this project
         const { data: surveysData, error: surveysError } = await supabase
@@ -90,7 +90,7 @@ export default function ProjectDetailPage() {
           .select(
             "id, title, description, status, deadline, project_id, projects(id, name, company_id, companies(id, name))",
           )
-          .eq("project_id", params.id)
+          .eq("project_id", String(params.id))
           .order("created_at", { ascending: false })
 
         if (surveysError) throw surveysError
@@ -175,12 +175,22 @@ export default function ProjectDetailPage() {
                   </div>
                 </div>
               </div>
-              <Button
-                className="mt-10 gap-2 w-full sm:w-auto bg-[#18b0a4] hover:bg-[#18b0a4]/90"
-                onClick={() => router.push(`/projects/${params.id}/create-survey`)}
-              >
-                <Plus className="h-4 w-4" /> Crear Encuesta
-              </Button>
+              <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
+                <Button
+                  variant="outline"
+                  className="gap-2 w-full sm:w-auto"
+                  onClick={() => window.open(`/api/projects/${params.id}/export-database`, "_blank")}
+                  title="Descarga en CSV todas las respuestas de todas las encuestas de este proyecto"
+                >
+                  <Download className="h-4 w-4" /> Descargar base de datos
+                </Button>
+                <Button
+                  className="gap-2 w-full sm:w-auto bg-[#18b0a4] hover:bg-[#18b0a4]/90"
+                  onClick={() => router.push(`/projects/${params.id}/create-survey`)}
+                >
+                  <Plus className="h-4 w-4" /> Crear Encuesta
+                </Button>
+              </div>
             </div>
 
             <div className="flex flex-col sm:flex-row gap-4 mb-8">
@@ -213,7 +223,6 @@ export default function ProjectDetailPage() {
                     <TableHeader className="bg-[#18b0a4]/10">
                       <TableRow>
                         <TableHead className="text-[#18b0a4] font-bold">Título</TableHead>
-                        <TableHead className="text-[#18b0a4] font-bold">Descripción</TableHead>
                         <TableHead className="text-[#18b0a4] font-bold">Estado</TableHead>
                         <TableHead className="text-[#18b0a4] font-bold">Respuestas</TableHead>
                         <TableHead className="text-[#18b0a4] font-bold">Fecha límite</TableHead>
@@ -226,9 +235,6 @@ export default function ProjectDetailPage() {
                           <TableRow key={survey.id} className="hover:bg-[#18b0a4]/5 transition group">
                             <TableCell className="font-semibold text-gray-900 group-hover:text-[#18b0a4]">
                               {survey.title}
-                            </TableCell>
-                            <TableCell className="text-muted-foreground text-sm line-clamp-2 max-w-[250px]">
-                              {survey.description}
                             </TableCell>
                             <TableCell>
                               <Badge

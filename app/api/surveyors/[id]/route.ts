@@ -1,11 +1,31 @@
 import { NextResponse } from "next/server"
 import { createServerSupabase, createAdminSupabase } from "@/lib/supabase-server"
 import type { Database } from "@/types/supabase"
+import { requireRole } from "@/lib/api-auth"
 
-type SurveyorUpdate = Database["public"]["Tables"]["surveyors"]["Update"]
+// Separate interface for PUT request body — includes `password` which goes to
+// auth.users (via admin.updateUserById), NOT to public.surveyors table.
+interface SurveyorUpdateRequest {
+  name?: string
+  email?: string
+  phone_number?: string | null
+  password?: string
+  status?: "active" | "inactive"
+  supervisor_id?: string | null
+}
 
-export async function GET(request: Request, { params }: { params: { id: string } }) {
-  const { id } = params
+// SEGURIDAD (auditoría 2026-07-29): PUT puede resetear la contraseña de
+// cualquier encuestador — no tenía ningún check de sesión/rol. Mismo
+// criterio que /api/surveyors: lectura admin+supervisor, mutaciones solo admin.
+export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  // Ítem "revisar los accesos y permisos de cada rol" (acta 13/10/2026):
+  // mismo hueco que /api/surveyors (lista) — sin scoping, cualquier
+  // supervisor/coordinador podía pedir el detalle de CUALQUIER encuestador
+  // por id, no solo los suyos.
+  const auth = await requireRole(["admin", "supervisor", "coordinator"])
+  if (!auth.ok) return auth.response
+
+  const { id } = await params
   const supabase = await createServerSupabase()
   const { data: surveyor, error } = await supabase.from("surveyors").select("*").eq("id", id).single()
 
@@ -18,12 +38,29 @@ export async function GET(request: Request, { params }: { params: { id: string }
     return NextResponse.json({ error: "Surveyor not found" }, { status: 404 })
   }
 
+  if (auth.user.role === "supervisor" && (surveyor as any).supervisor_id !== auth.user.id) {
+    return NextResponse.json({ error: "No tienes permiso sobre este encuestador" }, { status: 403 })
+  }
+  if (auth.user.role === "coordinator") {
+    const admin = createAdminSupabase()
+    const supervisorId = (surveyor as any).supervisor_id
+    const { data: ownsSupervisor } = supervisorId
+      ? await admin.from("users").select("id").eq("id", supervisorId).eq("coordinator_id", auth.user.id).maybeSingle()
+      : { data: null }
+    if (!ownsSupervisor) {
+      return NextResponse.json({ error: "No tienes permiso sobre este encuestador" }, { status: 403 })
+    }
+  }
+
   return NextResponse.json(surveyor)
 }
 
-export async function PUT(request: Request, { params }: { params: { id: string } }) {
-  const { id } = params
-  const { name, email, phone_number, password, status } = (await request.json()) as SurveyorUpdate
+export async function PUT(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requireRole(["admin"])
+  if (!auth.ok) return auth.response
+
+  const { id } = await params
+  const { name, email, phone_number, password, status, supervisor_id } = (await request.json()) as SurveyorUpdateRequest
   const adminSupabase = createAdminSupabase()
 
   if (!name || !email) {
@@ -49,7 +86,7 @@ export async function PUT(request: Request, { params }: { params: { id: string }
   // Update surveyor in public.surveyors table using the admin client to bypass RLS
   const { data: surveyor, error: dbError } = await adminSupabase
     .from("surveyors")
-    .update({ name, email, phone_number, status })
+    .update({ name, email, phone_number, status, supervisor_id: supervisor_id ?? null })
     .eq("id", id)
     .select()
     .single()
@@ -62,8 +99,11 @@ export async function PUT(request: Request, { params }: { params: { id: string }
   return NextResponse.json(surveyor)
 }
 
-export async function DELETE(request: Request, { params }: { params: { id: string } }) {
-  const { id } = params
+export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requireRole(["admin"])
+  if (!auth.ok) return auth.response
+
+  const { id } = await params
   const adminSupabase = createAdminSupabase()
 
   // Delete user from Supabase Auth using the admin client

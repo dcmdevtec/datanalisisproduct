@@ -1,15 +1,26 @@
 "use client"
 
 import { useState, useEffect } from "react"
+import {
+  DndContext, closestCenter, PointerSensor, useSensor, useSensors,
+  type DragEndEvent, DragOverlay, type DragStartEvent
+} from "@dnd-kit/core"
+import {
+  arrayMove, SortableContext, useSortable, verticalListSortingStrategy
+} from "@dnd-kit/sortable"
+import { CSS } from "@dnd-kit/utilities"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader } from "@/components/ui/card"
+import { Card, CardHeader } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { ArrowUpDown, GripVertical, Plus, Trash2, Copy, Edit3, Save, Hash, ArrowDown, ArrowUp } from "lucide-react"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Checkbox } from "@/components/ui/checkbox"
+import { ArrowUpDown, GripVertical, Plus, Trash2, Copy, Edit3, Save, Hash, Layers, MessageSquareText } from "lucide-react"
 import { useToast } from "@/components/ui/use-toast"
 import { generateUUID } from "@/lib/utils"
 import { RichTextEditor } from "@/components/rich-text-editor"
+import { CompactRichTextEditor } from "@/components/ui/compact-rich-text-editor"
 
 // Utility: strip HTML tags safely in browser (returns plain text)
 function stripHtml(html?: string | null): string {
@@ -56,33 +67,218 @@ interface SectionOrganizerProps {
   onMoveQuestion?: (questionId: string, fromSectionId: string, toSectionId: string, newIndex?: number) => void
 }
 
-interface SortableSectionCardProps {
-  section: SurveySection
-  index: number
-  totalSections: number
+// ── Sortable Section Card ─────────────────────────────────────────────────────
+function SortableSectionCard({
+  section, index, onEdit, onDuplicate, onDelete, onMoveToPosition
+}: {
+  section: SurveySection; index: number
+  onEdit: (s: SurveySection) => void
+  onDuplicate: (s: SurveySection) => void
+  onDelete: (id: string) => void
+  onMoveToPosition: (id: string) => void
+}) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: section.id })
+  const style = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    opacity: isDragging ? 0.4 : 1,
+  }
+  return (
+    <div ref={setNodeRef} style={style}>
+      <Card className={`transition-all duration-150 ${isDragging ? "shadow-xl ring-2 ring-primary/30" : "hover:shadow-md"}`}>
+        <CardHeader className="pb-3 pt-3 px-4">
+          <div className="flex items-center gap-3">
+            {/* Drag handle */}
+            <button
+              {...listeners} {...attributes}
+              className="cursor-grab active:cursor-grabbing p-1 text-muted-foreground hover:text-foreground rounded touch-none"
+              title="Arrastrar para reordenar"
+            >
+              <GripVertical className="h-5 w-5" />
+            </button>
+
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2 mb-1">
+                <Badge variant="outline" className="text-xs shrink-0">Posición {index + 1}</Badge>
+                <Badge variant="secondary" className="text-xs shrink-0">
+                  {section.questions.length} pregunta{section.questions.length !== 1 ? "s" : ""}
+                </Badge>
+              </div>
+              <div className="font-semibold text-base truncate">
+                {stripHtml(section.title) || `Sección ${index + 1}`}
+              </div>
+              {section.description && (
+                <p className="text-xs text-muted-foreground mt-0.5 truncate">{stripHtml(section.description)}</p>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <Button variant="outline" size="sm" onClick={() => onMoveToPosition(section.id)} className="gap-1 h-7 px-2 text-xs">
+                <Hash className="h-3 w-3" /><span className="hidden sm:inline">Mover</span>
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => onEdit(section)} className="h-7 w-7 p-0" title="Editar">
+                <Edit3 className="h-3.5 w-3.5" />
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => onDuplicate(section)} className="h-7 w-7 p-0" title="Duplicar">
+                <Copy className="h-3.5 w-3.5" />
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => onDelete(section.id)}
+                className="h-7 w-7 p-0 text-destructive/60 hover:text-destructive" title="Eliminar">
+                <Trash2 className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
+        </CardHeader>
+      </Card>
+    </div>
+  )
+}
+
+interface SectionsTabProps {
+  localSections: SurveySection[]
+  onSectionsReorder: (sections: SurveySection[]) => void
   onEdit: (section: SurveySection) => void
   onDuplicate: (section: SurveySection) => void
   onDelete: (sectionId: string) => void
   onMoveToPosition: (sectionId: string) => void
+}
+
+function SectionsTab({ localSections, onSectionsReorder, onEdit, onDuplicate, onDelete, onMoveToPosition }: SectionsTabProps) {
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }))
+  const [activeDragId, setActiveDragId] = useState<string | null>(null)
+
+  const handleDragStart = (event: DragStartEvent) => setActiveDragId(String(event.active.id))
+  const handleDragEnd = (event: DragEndEvent) => {
+    setActiveDragId(null)
+    const { active, over } = event
+    if (!over || active.id === over.id) return
+    const oldIdx = localSections.findIndex(s => s.id === active.id)
+    const newIdx = localSections.findIndex(s => s.id === over.id)
+    if (oldIdx === -1 || newIdx === -1) return
+    const reordered = arrayMove(localSections, oldIdx, newIdx).map((s, i) => ({ ...s, order_num: i }))
+    onSectionsReorder(reordered)
+  }
+
+  const activeSection = activeDragId ? localSections.find(s => s.id === activeDragId) : null
+
+  if (localSections.length === 0) {
+    return (
+      <div className="text-center py-12 flex-1 flex items-center justify-center">
+        <div className="flex flex-col items-center gap-4">
+          <Layers className="h-12 w-12 text-muted-foreground" />
+          <p className="text-lg font-medium text-muted-foreground">No hay secciones creadas</p>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-3 h-full flex flex-col">
+      <div className="flex items-center justify-between">
+        <h3 className="text-base font-semibold flex items-center gap-2">
+          <Layers className="h-4 w-4" />
+          Gestión de Secciones
+        </h3>
+        <span className="text-xs text-muted-foreground flex items-center gap-1">
+          <GripVertical className="h-3 w-3" /> Arrastra para reordenar
+        </span>
+      </div>
+
+      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
+        <SortableContext items={localSections.map(s => s.id)} strategy={verticalListSortingStrategy}>
+          <div className="flex-1 overflow-y-auto overscroll-contain space-y-2 pr-1" style={{ maxHeight: "55vh" }}>
+            {localSections.map((section, index) => (
+              <SortableSectionCard
+                key={section.id}
+                section={section}
+                index={index}
+                onEdit={onEdit}
+                onDuplicate={onDuplicate}
+                onDelete={onDelete}
+                onMoveToPosition={onMoveToPosition}
+              />
+            ))}
+          </div>
+        </SortableContext>
+        <DragOverlay>
+          {activeSection && (
+            <div className="bg-white border-2 border-primary/40 rounded-lg px-4 py-3 shadow-xl opacity-95">
+              <span className="font-medium text-sm">{stripHtml(activeSection.title) || "Sección"}</span>
+            </div>
+          )}
+        </DragOverlay>
+      </DndContext>
+    </div>
+  )
+}
+
+// ── Sortable Question Row ─────────────────────────────────────────────────────
+function SortableQuestionRow({
+  question, index, sectionId, selected, onSelect, onMove, getTypeIcon
+}: {
+  question: Question; index: number; sectionId: string
+  selected: boolean
+  onSelect: (e: React.MouseEvent) => void
+  onMove: () => void
+  getTypeIcon: (type: string) => string
+}) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: `${sectionId}-${question.id}`
+  })
+  const style = { transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.4 : 1 }
+  return (
+    <div
+      ref={setNodeRef}
+      style={style}
+      className={`flex items-center gap-2 px-3 py-2.5 rounded-lg border text-sm transition-all
+        ${selected ? "bg-primary/[0.06] border-primary/30" : "bg-white border-gray-100 hover:bg-gray-50/80"}
+        ${isDragging ? "shadow-lg" : "shadow-sm"}`}
+      onClick={onSelect}
+    >
+      <button
+        {...listeners} {...attributes}
+        className="cursor-grab active:cursor-grabbing p-0.5 text-muted-foreground hover:text-foreground shrink-0 touch-none"
+        onClick={e => e.stopPropagation()}
+        title="Arrastrar"
+      >
+        <GripVertical className="h-4 w-4" />
+      </button>
+      <Badge variant="outline" className="text-xs shrink-0 w-6 h-6 flex items-center justify-center p-0">{index + 1}</Badge>
+      <span className="text-base shrink-0">{getTypeIcon(question.type)}</span>
+      <div className="flex-1 min-w-0">
+        <p className="truncate font-medium text-sm">{stripHtml(question.text) || `Pregunta ${index + 1}`}</p>
+        <div className="flex items-center gap-1.5 mt-0.5">
+          <Badge variant="secondary" className="text-[10px] h-4 px-1">{question.type}</Badge>
+          {question.required && <Badge variant="destructive" className="text-[10px] h-4 px-1">Req</Badge>}
+        </div>
+      </div>
+      <Button
+        variant="outline" size="sm"
+        onClick={e => { e.stopPropagation(); onMove(); }}
+        className="h-6 px-2 text-xs shrink-0 gap-1"
+        title="Mover a otra sección"
+      >
+        <Hash className="h-3 w-3" />
+        <span className="hidden sm:inline">Mover</span>
+      </Button>
+    </div>
+  )
+}
+
+interface QuestionsTabProps {
+  localSections: SurveySection[]
+  onSectionsChange: (sections: SurveySection[]) => void
   selectedQuestions: Set<string>
   onQuestionSelect: (e: React.MouseEvent, section: SurveySection, question: Question) => void
   onQuestionMove: (question: Question, sectionId: string, currentIndex: number) => void
-  allSections: SurveySection[]
 }
 
-function SortableSectionCard({
-  section,
-  index,
-  totalSections,
-  onEdit,
-  onDuplicate,
-  onDelete,
-  onMoveToPosition,
-  selectedQuestions,
-  onQuestionSelect,
-  onQuestionMove,
-  allSections,
-}: SortableSectionCardProps) {
+function QuestionsTab({
+  localSections, onSectionsChange,
+  selectedQuestions, onQuestionSelect, onQuestionMove
+}: QuestionsTabProps) {
+  const [selectedSectionId, setSelectedSectionId] = useState<string>("all")
+
   const getQuestionTypeIcon = (type: string) => {
     const icons: { [key: string]: string } = {
       text: "📝",
@@ -109,104 +305,109 @@ function SortableSectionCard({
     return icons[type] || "❓"
   }
 
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }))
+
+  const filteredSections = selectedSectionId === "all"
+    ? localSections
+    : localSections.filter(s => s.id === selectedSectionId)
+
+  const totalQuestions = localSections.reduce((t, s) => t + s.questions.length, 0)
+  const visibleQuestions = filteredSections.reduce((t, s) => t + s.questions.length, 0)
+
+  const handleSectionDragEnd = (sectionId: string) => (event: DragEndEvent) => {
+    const { active, over } = event
+    if (!over || active.id === over.id) return
+    const sectionIdx = localSections.findIndex(s => s.id === sectionId)
+    if (sectionIdx === -1) return
+    const questions = localSections[sectionIdx].questions
+    const activeKey = String(active.id)
+    const overKey = String(over.id)
+    const oldIdx = questions.findIndex(q => `${sectionId}-${q.id}` === activeKey)
+    const newIdx = questions.findIndex(q => `${sectionId}-${q.id}` === overKey)
+    if (oldIdx === -1 || newIdx === -1) return
+    const newSections = localSections.map((s, i) =>
+      i === sectionIdx ? { ...s, questions: arrayMove(questions, oldIdx, newIdx) } : s
+    )
+    onSectionsChange(newSections)
+  }
+
   return (
-    <div className="mb-4">
-      <Card className="transition-all duration-200 hover:shadow-md">
-        <CardHeader className="pb-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3 flex-1">
-              <div className="flex-1">
-                <div className="flex items-center gap-2 mb-1">
-                  <Badge variant="outline" className="text-xs">
-                    Posición {index + 1}
-                  </Badge>
-                  <Badge variant="secondary" className="text-xs">
-                    {section.questions.length} pregunta{section.questions.length !== 1 ? "s" : ""}
-                  </Badge>
-                </div>
-                {/* Utilidad robusta para limpiar etiquetas HTML */}
-                <>
-                  {/* Mostrar HTML estilado si existe, si no mostrar texto plano */}
-                  <div
-                    className="font-semibold text-lg"
-                    dangerouslySetInnerHTML={{ __html: stripHtml(section.title) || `Sección ${index + 1}` }}
-                  />
-                  {section.description && <p className="text-sm text-muted-foreground mt-1">{stripHtml(section.description)}</p>}
-                </>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button variant="outline" size="sm" onClick={() => onMoveToPosition(section.id)} className="gap-1 h-8">
-                <Hash className="h-4 w-4" />
-                <span>Mover</span>
-              </Button>
-              <div className="flex gap-1">
-                <Button variant="ghost" size="sm" onClick={() => onEdit(section)} className="h-8 w-8 p-0">
-                  <Edit3 className="h-4 w-4" />
-                </Button>
-                <Button variant="ghost" size="sm" onClick={() => onDuplicate(section)} className="h-8 w-8 p-0">
-                  <Copy className="h-4 w-4" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => onDelete(section.id)}
-                  className="h-8 w-8 p-0 text-destructive hover:text-destructive"
+    <div className="space-y-3 h-full flex flex-col">
+      <div className="flex items-center justify-between">
+        <h3 className="text-base font-semibold flex items-center gap-2">
+          <MessageSquareText className="h-4 w-4" />
+          Gestión de Preguntas
+        </h3>
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-muted-foreground flex items-center gap-1">
+            <GripVertical className="h-3 w-3" /> Arrastra para reordenar
+          </span>
+          <span className="text-xs text-muted-foreground">
+            {visibleQuestions} / {totalQuestions}
+          </span>
+        </div>
+      </div>
+
+      {/* Selector de sección */}
+      <Select value={selectedSectionId} onValueChange={setSelectedSectionId}>
+        <SelectTrigger className="h-8 text-sm">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="all">Todas las secciones ({totalQuestions} preguntas)</SelectItem>
+          {localSections.map((s) => (
+            <SelectItem key={s.id} value={s.id}>
+              {stripHtml(s.title) || `Sección ${s.order_num + 1}`} ({s.questions.length})
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+
+      {visibleQuestions === 0 ? (
+        <div className="text-center py-10 text-muted-foreground text-sm">No hay preguntas en esta vista</div>
+      ) : (
+        <div className="flex-1 overflow-y-auto overscroll-contain space-y-5 pr-1" style={{ maxHeight: "52vh" }}>
+          {filteredSections.map(section => {
+            if (section.questions.length === 0) return null
+            const itemIds = section.questions.map(q => `${section.id}-${q.id}`)
+            return (
+              <div key={section.id} className="space-y-2">
+                {selectedSectionId === "all" && (
+                  <div className="flex items-center gap-2 pb-1 border-b">
+                    <Badge variant="outline" className="text-xs">{section.questions.length}p</Badge>
+                    <h4 className="text-sm font-medium text-muted-foreground truncate">
+                      {stripHtml(section.title) || `Sección ${section.order_num + 1}`}
+                    </h4>
+                  </div>
+                )}
+
+                <DndContext
+                  sensors={sensors}
+                  collisionDetection={closestCenter}
+                  onDragEnd={handleSectionDragEnd(section.id)}
                 >
-                  <Trash2 className="h-4 w-4" />
-                </Button>
-              </div>
-            </div>
-          </div>
-        </CardHeader>
-        <CardContent className="pt-0">
-          {section.questions.length > 0 ? (
-            <div className="space-y-2">
-              <h4 className="text-sm font-medium text-muted-foreground mb-2">Preguntas:</h4>
-              <div className="grid gap-2 p-2 rounded-lg">
-                {section.questions.map((question, qIndex) => {
-                  return (
-                    <div
-                      key={`${section.id}-${question.id}`}
-                      className={`flex items-center gap-2 p-2 bg-white border shadow-sm rounded-lg text-sm transition-all cursor-pointer
-                        ${selectedQuestions.has(`${section.id}-${question.id}`) ? 'bg-blue-50 border-blue-200' : 'hover:bg-gray-50'}`}
-                      onClick={(e) => onQuestionSelect(e, section, question)}
-                    >
-                      <div className="flex items-center gap-2 w-full">
-                        <span className="text-lg">{getQuestionTypeIcon(question.type)}</span>
-                        <span className="truncate flex-1">
-                          {stripHtml(question.text) || `Pregunta ${qIndex + 1}`}
-                        </span>
-                        {question.required && (
-                          <Badge variant="destructive" className="text-xs mr-2">
-                            Obligatorio
-                          </Badge>
-                        )}
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onQuestionMove(question, section.id, qIndex);
-                          }}
-                          className="gap-1 h-7 px-2"
-                        >
-                          <Hash className="h-3 w-3" />
-                          <span className="text-xs">Mover</span>
-                        </Button>
-                      </div>
+                  <SortableContext items={itemIds} strategy={verticalListSortingStrategy}>
+                    <div className="space-y-1.5">
+                      {section.questions.map((question, qIndex) => (
+                        <SortableQuestionRow
+                          key={question.id}
+                          question={question}
+                          index={qIndex}
+                          sectionId={section.id}
+                          selected={selectedQuestions.has(`${section.id}-${question.id}`)}
+                          onSelect={(e) => onQuestionSelect(e, section, question)}
+                          onMove={() => onQuestionMove(question, section.id, qIndex)}
+                          getTypeIcon={getQuestionTypeIcon}
+                        />
+                      ))}
                     </div>
-                  );
-                })}
+                  </SortableContext>
+                </DndContext>
               </div>
-            </div>
-          ) : (
-            <div className="text-center py-6 border-2 border-dashed rounded-lg border-muted">
-              <p className="text-sm text-muted-foreground">No hay preguntas en esta sección</p>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+            )
+          })}
+        </div>
+      )}
     </div>
   )
 }
@@ -216,6 +417,7 @@ export function SectionOrganizer({ isOpen, onClose, sections, onSectionsChange }
   const [localSections, setLocalSections] = useState<SurveySection[]>([])
   const [editingSection, setEditingSection] = useState<SurveySection | null>(null)
   const [editTitle, setEditTitle] = useState("")
+  const [activeTab, setActiveTab] = useState("sections")
 
   // Actualizar las secciones locales solo cuando se abre el modal
   useEffect(() => {
@@ -240,6 +442,7 @@ export function SectionOrganizer({ isOpen, onClose, sections, onSectionsChange }
   } | null>(null)
   const [targetQuestionPosition, setTargetQuestionPosition] = useState<string>("")
   const [questionMoveMode, setQuestionMoveMode] = useState<"before" | "after" | "end">("after")
+  const [moveToAnotherSection, setMoveToAnotherSection] = useState(false)
 
   const handleMoveToPosition = (sectionId: string) => {
     const section = localSections.find((s) => s.id === sectionId)
@@ -440,7 +643,8 @@ export function SectionOrganizer({ isOpen, onClose, sections, onSectionsChange }
     setEditingSection(null)
     setMovingSection(null)
     setMovingQuestion(null)
-    // No llamar a onClose aquí, ya que se maneja en onOpenChange
+    setMoveToAnotherSection(false)
+    onClose() // Cerrar el modal
   }
 
   const handleQuestionMove = () => {
@@ -492,110 +696,112 @@ export function SectionOrganizer({ isOpen, onClose, sections, onSectionsChange }
 
   return (
     <>
-  <Dialog open={isOpen} onOpenChange={open => { if (!open) handleCancel(); }}>
-        <DialogContent className="max-w-4xl max-h-[90vh] overflow-hidden flex flex-col">
+      <Dialog open={isOpen} onOpenChange={(open) => { 
+        if (!open) {
+          handleCancel()
+        }
+      }}>
+    <DialogContent className="max-w-6xl max-h-[95vh] overflow-auto flex flex-col">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <ArrowUpDown className="h-5 w-5" />
-              Organizar Secciones de la Encuesta
+              Organizar Encuesta
             </DialogTitle>
             <DialogDescription>
-              Arrastra y suelta las secciones para cambiar su orden.
-              {localSections.length > 5 &&
-                " Para encuestas largas, usa el botón # para mover a posiciones específicas."}
+              Gestiona las secciones y preguntas de tu encuesta de forma separada y organizada.
             </DialogDescription>
           </DialogHeader>
 
           {localSections.length > 0 && (
             <div className="flex items-center justify-between px-1 py-2 bg-muted/50 rounded-lg">
               <span className="text-sm text-muted-foreground">
-                Total: {localSections.length} sección{localSections.length !== 1 ? "es" : ""}
+                Total: {localSections.length} sección{localSections.length !== 1 ? "es" : ""} • {' '}
+                {localSections.reduce((total, section) => total + section.questions.length, 0)} pregunta{localSections.reduce((total, section) => total + section.questions.length, 0) !== 1 ? "s" : ""}
               </span>
-              {localSections.length > 5 && (
-                <Badge variant="outline" className="text-xs">
-                  <Hash className="h-3 w-3 mr-1" />
-                  Usa # para mover rápido
-                </Badge>
-              )}
             </div>
           )}
 
-          <div className="flex-1 overflow-y-auto px-1">
-            {localSections.map((section, index) => (
-              <SortableSectionCard
-                key={section.id}
-                section={section}
-                index={index}
-                totalSections={localSections.length}
-                onEdit={handleEdit}
-                onDuplicate={handleDuplicate}
-                onDelete={handleDelete}
-                onMoveToPosition={handleMoveToPosition}
-                selectedQuestions={selectedQuestions}
-                onQuestionSelect={(e, section, question) => {
-                  if (e.ctrlKey || e.metaKey) {
-                    // Toggle individual selection
-                    const questionKey = `${section.id}-${question.id}`;
-                    const newSelected = new Set(selectedQuestions);
-                    if (newSelected.has(questionKey)) {
-                      newSelected.delete(questionKey);
-                    } else {
-                      newSelected.add(questionKey);
-                    }
-                    setSelectedQuestions(newSelected);
-                  } else if (e.shiftKey && selectedQuestions.size > 0) {
-                    // Range selection
-                    const lastSelected = Array.from(selectedQuestions).pop()!;
-                    const [lastSectionId, lastQuestionId] = lastSelected.split('-');
-                    
-                    if (lastSectionId === section.id) {
-                      const questions = section.questions;
-                      const lastIndex = questions.findIndex(q => q.id === lastQuestionId);
-                      const currentIndex = questions.findIndex(q => q.id === question.id);
-                      
-                      const startIndex = Math.min(lastIndex, currentIndex);
-                      const endIndex = Math.max(lastIndex, currentIndex);
-                      
+          <div className="flex-1 overflow-auto">
+              <Tabs value={activeTab} onValueChange={setActiveTab} className="h-full flex flex-col">
+              <TabsList className="grid w-full grid-cols-2">
+                <TabsTrigger value="sections" className="gap-2">
+                  <Layers className="h-4 w-4" />
+                  Secciones
+                </TabsTrigger>
+                <TabsTrigger value="questions" className="gap-2">
+                  <MessageSquareText className="h-4 w-4" />
+                  Preguntas
+                </TabsTrigger>
+              </TabsList>
+
+              <TabsContent value="sections" className="flex-1 mt-4 overflow-auto">
+                <SectionsTab
+                  localSections={localSections}
+                  onSectionsReorder={setLocalSections}
+                  onEdit={handleEdit}
+                  onDuplicate={handleDuplicate}
+                  onDelete={handleDelete}
+                  onMoveToPosition={handleMoveToPosition}
+                />
+              </TabsContent>
+
+              <TabsContent value="questions" className="flex-1 mt-4 overflow-hidden">
+                <QuestionsTab
+                  localSections={localSections}
+                  onSectionsChange={setLocalSections}
+                  selectedQuestions={selectedQuestions}
+                  onQuestionSelect={(e, section, question) => {
+                    if (e.ctrlKey || e.metaKey) {
+                      const questionKey = `${section.id}-${question.id}`;
                       const newSelected = new Set(selectedQuestions);
-                      for (let i = startIndex; i <= endIndex; i++) {
-                        newSelected.add(`${section.id}-${questions[i].id}`);
+                      if (newSelected.has(questionKey)) {
+                        newSelected.delete(questionKey);
+                      } else {
+                        newSelected.add(questionKey);
                       }
                       setSelectedQuestions(newSelected);
+                    } else if (e.shiftKey && selectedQuestions.size > 0) {
+                      const lastSelected = Array.from(selectedQuestions).pop()!;
+                      const [lastSectionId, lastQuestionId] = lastSelected.split('-');
+                      
+                      if (lastSectionId === section.id) {
+                        const questions = section.questions;
+                        const lastIndex = questions.findIndex(q => q.id === lastQuestionId);
+                        const currentIndex = questions.findIndex(q => q.id === question.id);
+                        
+                        const startIndex = Math.min(lastIndex, currentIndex);
+                        const endIndex = Math.max(lastIndex, currentIndex);
+                        
+                        const newSelected = new Set(selectedQuestions);
+                        for (let i = startIndex; i <= endIndex; i++) {
+                          newSelected.add(`${section.id}-${questions[i].id}`);
+                        }
+                        setSelectedQuestions(newSelected);
+                      }
+                    } else {
+                      setSelectedQuestions(new Set([`${section.id}-${question.id}`]));
                     }
-                  } else {
-                    // Single selection
-                    setSelectedQuestions(new Set([`${section.id}-${question.id}`]));
-                  }
-                }}
-                onQuestionMove={(question, sectionId, currentIndex) => {
-                  setMovingQuestion({ question, sectionId, currentIndex });
-                  setBulkMoveSection({
-                    fromSectionId: sectionId,
-                    toSectionId: sectionId // Default to same section
-                  });
-                  setTargetQuestionPosition("");
-                  setQuestionMoveMode("after");
-                }}
-                allSections={localSections}
-              />
-            ))}
-
-            {localSections.length === 0 && (
-              <div className="text-center py-12">
-                <p className="text-muted-foreground mb-4">No hay secciones creadas</p>
-                <Button onClick={handleAddSection} variant="outline">
-                  <Plus className="h-4 w-4 mr-2" />
-                  Crear primera sección
-                </Button>
-              </div>
-            )}
+                  }}
+                  onQuestionMove={(question, sectionId, currentIndex) => {
+                    setMovingQuestion({ question, sectionId, currentIndex });
+                    setBulkMoveSection({
+                      fromSectionId: sectionId,
+                      toSectionId: sectionId
+                    });
+                    setTargetQuestionPosition("");
+                    setQuestionMoveMode("after");
+                    setMoveToAnotherSection(false);
+                  }}
+                />
+              </TabsContent>
+            </Tabs>
           </div>
 
           <div className="flex items-center justify-between pt-4 border-t">
-            <Button onClick={handleAddSection} variant="outline">
-              <Plus className="h-4 w-4 mr-2" />
-              Agregar Sección
-            </Button>
+            <div className="text-sm text-muted-foreground">
+              {activeTab === "sections" && "Gestiona las secciones de tu encuesta"}
+              {activeTab === "questions" && "Organiza las preguntas dentro de las secciones"}
+            </div>
             <div className="flex gap-2">
               <Button onClick={handleCancel} variant="outline">
                 Cancelar
@@ -621,21 +827,22 @@ export function SectionOrganizer({ isOpen, onClose, sections, onSectionsChange }
           <div className="space-y-4 py-4">
             <div className="space-y-2">
               <label className="text-sm font-medium">Título de la sección</label>
-              <RichTextEditor
+              <CompactRichTextEditor
                 value={editTitle}
                 onChange={setEditTitle}
                 placeholder="Ej: Datos Personales"
+                minHeight="60px"
                 compact={true}
-                className="min-h-[60px]"
               />
             </div>
             <div className="space-y-2">
               <label className="text-sm font-medium">Descripción (opcional)</label>
-              <RichTextEditor
+              <CompactRichTextEditor
                 value={editDescription}
                 onChange={setEditDescription}
                 placeholder="Descripción de la sección..."
-                className="min-h-[120px]"
+                minHeight="80px"
+                compact={true}
               />
             </div>
           </div>
@@ -649,7 +856,10 @@ export function SectionOrganizer({ isOpen, onClose, sections, onSectionsChange }
       </Dialog>
 
    
-      <Dialog open={!!movingQuestion} onOpenChange={() => setMovingQuestion(null)}>
+      <Dialog open={!!movingQuestion} onOpenChange={() => {
+        setMovingQuestion(null)
+        setMoveToAnotherSection(false)
+      }}>
         <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -657,7 +867,7 @@ export function SectionOrganizer({ isOpen, onClose, sections, onSectionsChange }
               Mover Pregunta
             </DialogTitle>
             <DialogDescription>
-              Selecciona la sección destino y la posición específica donde quieres mover la pregunta
+              Configura donde quieres mover la pregunta seleccionada
             </DialogDescription>
           </DialogHeader>
 
@@ -687,62 +897,82 @@ export function SectionOrganizer({ isOpen, onClose, sections, onSectionsChange }
               </div>
             </div>
 
-            {/* Target section selection */}
+            {/* Section origin info */}
             <div className="space-y-3">
-              <label className="text-sm font-medium">Sección destino</label>
-              <Select
-                value={bulkMoveSection?.toSectionId}
-                onValueChange={(sectionId) => setBulkMoveSection({
-                  fromSectionId: movingQuestion?.sectionId || "",
-                  toSectionId: sectionId,
-                })}
-              >
-                <SelectTrigger>
-                  <SelectValue placeholder="Selecciona la sección destino" />
-                </SelectTrigger>
-                <SelectContent>
-                  {localSections.map((section) => (
-                    <SelectItem key={section.id} value={section.id}>
-                      <div className="flex items-center gap-2">
-                        <Badge variant="outline" className="text-xs">{section.questions.length} preguntas</Badge>
-                        <span>{stripHtml(section.title) || `Sección ${section.order_num + 1}`}</span>
-                      </div>
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <label className="text-sm font-medium">Sección origen</label>
+              <div className="p-3 bg-muted/30 rounded-lg">
+                <div className="flex items-center gap-2">
+                  <Badge variant="outline" className="text-xs">
+                    {localSections.find(s => s.id === movingQuestion?.sectionId)?.questions.length || 0} preguntas
+                  </Badge>
+                  <span className="font-medium">
+                    {stripHtml(localSections.find(s => s.id === movingQuestion?.sectionId)?.title || "Sección origen")}
+                  </span>
+                </div>
+              </div>
             </div>
+
+            {/* Checkbox to move to another section */}
+            <div className="flex items-center space-x-2">
+              <Checkbox 
+                id="moveToAnotherSection" 
+                checked={moveToAnotherSection}
+                onCheckedChange={(checked) => {
+                  setMoveToAnotherSection(!!checked)
+                  if (!checked) {
+                    setBulkMoveSection({
+                      fromSectionId: movingQuestion?.sectionId || "",
+                      toSectionId: movingQuestion?.sectionId || "",
+                    })
+                  }
+                }}
+              />
+              <label htmlFor="moveToAnotherSection" className="text-sm font-medium cursor-pointer">
+                Mover a otra sección
+              </label>
+            </div>
+
+            {/* Target section selection (only if checkbox is checked) */}
+            {moveToAnotherSection && (
+              <div className="space-y-3">
+                <label className="text-sm font-medium">Sección destino</label>
+                <Select
+                  value={bulkMoveSection?.toSectionId}
+                  onValueChange={(sectionId) => setBulkMoveSection({
+                    fromSectionId: movingQuestion?.sectionId || "",
+                    toSectionId: sectionId,
+                  })}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Selecciona la sección destino" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {localSections
+                      .filter(section => section.id !== movingQuestion?.sectionId)
+                      .map((section) => (
+                        <SelectItem key={section.id} value={section.id}>
+                          <div className="flex items-center gap-2">
+                            <Badge variant="outline" className="text-xs">{section.questions.length} preguntas</Badge>
+                            <span>{stripHtml(section.title) || `Sección ${section.order_num + 1}`}</span>
+                          </div>
+                        </SelectItem>
+                      ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
 
             {/* Position selection mode */}
             <div className="space-y-3">
               <label className="text-sm font-medium">Tipo de posicionamiento</label>
               <Select value={questionMoveMode} onValueChange={(value: "before" | "after" | "end") => setQuestionMoveMode(value)}>
                 <SelectTrigger>
-                  <SelectValue
-                    placeholder={
-                      moveMode === "exact"
-                        ? "Selecciona posición (1-" + localSections.length + ")"
-                        : "Selecciona sección de referencia"
-                    }
-                  />
+                  <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {moveMode === "exact"
-                    ? localSections.map((section, idx) => (
-                        <SelectItem key={idx + 1} value={(idx + 1).toString()}>
-                          {`Posición ${idx + 1} — ${stripHtml(section.title) || `Sección ${idx + 1}`}`}
-                        </SelectItem>
-                      ))
-                    : localSections
-                        .filter(s => s.id !== movingSection?.id)
-                        .map((section, idx) => (
-                          <SelectItem key={section.id} value={(idx + 1).toString()}>
-                            {`${moveMode === "before" ? "Antes de" : "Después de"} ${stripHtml(section.title) || `Sección ${idx + 1}`}`}
-                          </SelectItem>
-                        ))}
-                  <SelectItem value="end">
-                    <div className="flex items-center gap-2"><Plus className="h-4 w-4" />Al final de la sección</div>
-                  </SelectItem>
+                  <SelectItem value="before">Antes de la pregunta</SelectItem>
+                  <SelectItem value="after">Después de la pregunta</SelectItem>
+                  <SelectItem value="end">Al final de la sección</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -750,10 +980,12 @@ export function SectionOrganizer({ isOpen, onClose, sections, onSectionsChange }
             {/* Question position selection (only if not "end") */}
             {questionMoveMode !== "end" && bulkMoveSection && (
               <div className="space-y-3">
-                <label className="text-sm font-medium">Selecciona la pregunta de referencia</label>
+                <label className="text-sm font-medium">
+                  {questionMoveMode === "before" ? "Antes de la pregunta" : "Después de la pregunta"}
+                </label>
                 <Select value={targetQuestionPosition} onValueChange={setTargetQuestionPosition}>
                   <SelectTrigger>
-                    <SelectValue placeholder="Selecciona una pregunta..." />
+                    <SelectValue placeholder="Selecciona una pregunta de referencia..." />
                   </SelectTrigger>
                   <SelectContent className="max-h-60">
                     {localSections
@@ -825,8 +1057,13 @@ export function SectionOrganizer({ isOpen, onClose, sections, onSectionsChange }
               setBulkMoveSection(null);
               setTargetQuestionPosition("");
               setQuestionMoveMode("after");
+              setMoveToAnotherSection(false);
             }} variant="outline">Cancelar</Button>
-            <Button onClick={handleQuestionMove} disabled={!bulkMoveSection || (questionMoveMode !== "end" && !targetQuestionPosition)} className="gap-2">
+            <Button 
+              onClick={handleQuestionMove} 
+              disabled={!bulkMoveSection || (questionMoveMode !== "end" && !targetQuestionPosition)} 
+              className="gap-2"
+            >
               <ArrowUpDown className="h-4 w-4" />Mover Pregunta
             </Button>
           </div>
@@ -878,21 +1115,25 @@ export function SectionOrganizer({ isOpen, onClose, sections, onSectionsChange }
                   />
                 </SelectTrigger>
                 <SelectContent>
-                  {moveMode === "exact"
-                    ? localSections
-                        .filter(section => section.id !== movingSection?.id)
-                        .map((section, index) => (
-                          <SelectItem key={section.id} value={(index + 1).toString()}>
-                            {`Posición ${index + 1} — ${stripHtml(section.title) || `Sección ${index + 1}`}`}
-                          </SelectItem>
-                        ))
-                    : localSections
-                        .filter(section => section.id !== movingSection?.id)
-                        .map((section, index) => (
-                          <SelectItem key={section.id} value={(index + 1).toString()}>
-                            {`${index + 1}. ${stripHtml(section.title)}`}
-                          </SelectItem>
-                        ))}
+                  {moveMode === "exact" ? (
+                    // Offer explicit positions 1..N so users can move to any index
+                    Array.from({ length: localSections.length }).map((_, idx) => {
+                      const sec = localSections[idx]
+                      return (
+                        <SelectItem key={`pos-${idx + 1}`} value={(idx + 1).toString()}>
+                          {`Posición ${idx + 1} — ${stripHtml(sec?.title) || `Sección ${idx + 1}`}`}
+                        </SelectItem>
+                      )
+                    })
+                  ) : (
+                    localSections
+                      .filter(section => section.id !== movingSection?.id)
+                      .map((section, index) => (
+                        <SelectItem key={section.id} value={(index + 1).toString()}>
+                          {`${index + 1}. ${stripHtml(section.title)}`}
+                        </SelectItem>
+                      ))
+                  )}
                 </SelectContent>
               </Select>
             </div>

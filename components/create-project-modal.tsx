@@ -2,8 +2,8 @@
 
 import type React from "react"
 import { useEffect, useState } from "react"
-import Image from "next/image"
-import { X, Loader2 } from "lucide-react"
+import SupabaseImage from "@/components/supabase-image"
+import { X, Loader2, Upload, CheckCircle } from "lucide-react"
 
 import { supabase } from "@/lib/supabase-browser"
 import { useToast } from "@/components/ui/use-toast"
@@ -94,12 +94,20 @@ export function CreateProjectModal({
         setProjectName("")
         setProjectDescription("")
         setProjectObjective("")
+        // Mantener la empresa inicial si está disponible
         setProjectCompanyId(initialCompanyId || null)
         setProjectLogo(null)
       }
       setProjectLogoFile(null) // Always clear file input on open
     }
   }, [isOpen, isEditing, currentProject, initialCompanyId])
+
+  // Actualizar empresa cuando cambie initialCompanyId (útil cuando se cambia filtro)
+  useEffect(() => {
+    if (initialCompanyId && !isEditing) {
+      setProjectCompanyId(initialCompanyId)
+    }
+  }, [initialCompanyId, isEditing])
 
   const companyOptions = companies.map((c) => ({
     value: c.id,
@@ -109,15 +117,77 @@ export function CreateProjectModal({
   const handleLogoFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     if (file) {
+      // Validar tipo de archivo
+      if (!file.type.startsWith('image/')) {
+        toast({
+          title: "Archivo inválido",
+          description: "Por favor selecciona un archivo de imagen válido.",
+          variant: "destructive",
+        })
+        return
+      }
+
+      // Validar tamaño (máximo 5MB)
+      if (file.size > 5 * 1024 * 1024) {
+        toast({
+          title: "Archivo muy grande",
+          description: "El archivo debe ser menor a 5MB.",
+          variant: "destructive",
+        })
+        return
+      }
+
       setProjectLogoFile(file)
+      
+      // Crear preview usando FileReader
       const reader = new FileReader()
-      reader.onloadend = () => {
-        setProjectLogo(reader.result as string) // Store base64 string
+      reader.onload = (e) => {
+        const result = e.target?.result as string
+        setProjectLogo(result) // Mostrar preview temporalmente
       }
       reader.readAsDataURL(file)
+      
+      console.log('📁 Archivo seleccionado para preview:', file.name, file.type, file.size)
     } else {
       setProjectLogoFile(null)
-      setProjectLogo(isEditing ? currentProject?.logo || null : null) // Revert to original if no new file
+      setProjectLogo(isEditing ? currentProject?.logo || null : null)
+    }
+  }
+
+  const uploadProjectLogo = async (): Promise<string | null> => {
+    if (!projectLogoFile) return projectLogo
+
+    try {
+      console.log('🔄 Iniciando proceso de subida de logo del proyecto...')
+      console.log('📁 Archivo a subir:', projectLogoFile.name, projectLogoFile.type, projectLogoFile.size)
+
+      // Importar utilidades de storage
+      const { uploadImage, generateUniqueFileName, getExtensionFromMimeType, resizeImage } = await import(
+        "@/lib/supabase-storage"
+      )
+
+      // Redimensionar imagen
+      console.log('🖼️ Redimensionando imagen...')
+      const resized = await resizeImage(projectLogoFile, 500, 500)
+      console.log('✅ Imagen redimensionada:', resized.size)
+
+      // Generar nombre único
+      const extension = getExtensionFromMimeType(projectLogoFile.type)
+      const fileName = currentProject?.id
+        ? `project_${currentProject.id}.${extension}`
+        : generateUniqueFileName("project_logo", extension)
+        
+      console.log('📝 Nombre de archivo generado:', fileName)
+
+      // Subir a Storage
+      console.log('☁️ Subiendo a Supabase Storage...')
+      const publicUrl = await uploadImage("project-logos", fileName, resized)
+
+      console.log('✅ Logo subido exitosamente:', publicUrl)
+      return publicUrl
+    } catch (error: any) {
+      console.error("Error uploading logo:", error)
+      throw error
     }
   }
 
@@ -140,42 +210,76 @@ export function CreateProjectModal({
       return
     }
 
-    const projectData = {
-      name: projectName,
-      description: projectDescription || null,
-      objective: projectObjective || null,
-      company_id: projectCompanyId,
-      logo: projectLogo, // This will be the base64 string or null
-    }
+    try {
+      // Subir imagen si hay una seleccionada
+      let finalLogoUrl = projectLogo
+      if (projectLogoFile) {
+        console.log('📤 Subiendo logo de proyecto...')
+        finalLogoUrl = await uploadProjectLogo()
+        if (finalLogoUrl) {
+          toast({
+            title: "Logo subido",
+            description: "El logo se ha cargado correctamente.",
+          })
+        }
+      }
 
-    let result
-    if (isEditing && currentProject) {
-      result = await supabase.from("projects").update(projectData).eq("id", currentProject.id).select().single()
-    } else {
-      result = await supabase.from("projects").insert(projectData).select().single()
-    }
+      const projectData = {
+        name: projectName,
+        description: projectDescription || null,
+        objective: projectObjective || null,
+        company_id: projectCompanyId,
+        logo: finalLogoUrl, // This will be the Storage URL or null
+      }
 
-    if (result.error) {
+      let result
+      if (isEditing && currentProject) {
+        // @ts-ignore
+        result = await supabase.from("projects").update(projectData).eq("id", currentProject.id).select().single()
+      } else {
+        // @ts-ignore
+        result = await supabase.from("projects").insert(projectData).select().single()
+      }
+
+      if ((result as any).error) {
+        toast({
+          title: "Error",
+          description: `Hubo un error al guardar el proyecto: ${(result as any).error.message}`,
+          variant: "destructive",
+        })
+      } else {
+        toast({
+          title: "Éxito",
+          description: `Proyecto "${(result as any).data.name}" ha sido ${isEditing ? "actualizado" : "creado"} correctamente.`,
+          variant: "default",
+        })
+        
+        // Reset form
+        setProjectName("")
+        setProjectDescription("")
+        setProjectObjective("")
+        setProjectCompanyId("")
+        setProjectLogo(null)
+        setProjectLogoFile(null)
+        
+        onProjectCreated?.((result as any).data) // Notify parent component
+        onClose() // Close the modal
+      }
+    } catch (error: any) {
+      console.error("Error al procesar proyecto:", error)
       toast({
         title: "Error",
-        description: `Hubo un error al guardar el proyecto: ${result.error.message}`,
+        description: `No se pudo ${isEditing ? "actualizar" : "crear"} el proyecto: ${error.message}`,
         variant: "destructive",
       })
-    } else {
-      toast({
-        title: "Éxito",
-        description: `Proyecto "${result.data.name}" ha sido ${isEditing ? "actualizado" : "creado"} correctamente.`,
-        variant: "default",
-      })
-      onProjectCreated?.(result.data) // Notify parent component
-      onClose() // Close the modal
+    } finally {
+      setIsSubmitting(false)
     }
-    setIsSubmitting(false)
   }
 
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
-      <DialogContent className="sm:max-w-[425px]">
+      <DialogContent className="dialog-content-responsive">
         <DialogHeader>
           <DialogTitle>{isEditing ? "Editar Proyecto" : "Crear Nuevo Proyecto"}</DialogTitle>
           <DialogDescription>
@@ -189,6 +293,11 @@ export function CreateProjectModal({
           </div>
           <div className="space-y-2">
             <Label htmlFor="projectCompany">Empresa</Label>
+            {initialCompanyId && !isEditing && (
+              <div className="text-sm text-green-600 bg-green-50 p-2 rounded-md border border-green-200">
+                ✓ Empresa preseleccionada desde el filtro actual
+              </div>
+            )}
             {loadingCompanies ? (
               <div className="flex items-center gap-2 text-gray-500">
                 <Loader2 className="h-4 w-4 animate-spin" /> Cargando empresas...
@@ -201,8 +310,13 @@ export function CreateProjectModal({
                 placeholder="Selecciona una empresa..."
                 searchPlaceholder="Buscar empresa..."
                 emptyMessage="No se encontraron empresas."
-                disabled={isEditing || !!initialCompanyId} // Disable if editing or initialCompanyId is provided
+                disabled={isEditing} // Solo deshabilitar al editar, permitir cambios al crear
               />
+            )}
+            {initialCompanyId && !isEditing && (
+              <div className="text-xs text-gray-500">
+                La empresa ha sido preseleccionada automáticamente. Puedes cambiarla si lo deseas.
+              </div>
             )}
           </div>
           <div className="space-y-2">
@@ -223,39 +337,73 @@ export function CreateProjectModal({
           </div>
           <div className="space-y-2">
             <Label htmlFor="projectLogo">Logo (Opcional)</Label>
-            <div className="flex items-center gap-4">
-              <label
-                htmlFor="project-logo-upload"
-                className="cursor-pointer px-4 py-2 bg-[#18b0a4] text-white rounded-lg font-semibold shadow hover:bg-[#139488] transition"
-              >
-                {projectLogo ? "Cambiar logo" : "Subir logo"}
-                <input
-                  id="project-logo-upload"
-                  type="file"
-                  accept="image/*"
-                  onChange={handleLogoFileChange}
-                  className="hidden"
-                />
-              </label>
+            <div className="flex flex-col gap-4">
+              {/* Preview Area */}
               {(projectLogo || currentProject?.logo) && (
-                <div className="relative group">
-                  <Image
-                    src={projectLogo || currentProject?.logo || "/placeholder.svg"}
-                    alt="Logo del Proyecto"
-                    width={64}
-                    height={64}
-                    className="rounded border border-[#18b0a4] object-contain bg-white"
-                  />
-                  <button
-                    type="button"
-                    className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-1 text-xs opacity-80 hover:opacity-100"
-                    onClick={handleRemoveLogo}
-                    title="Eliminar logo"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
+                <div className="relative group p-4 border-2 border-dashed border-[#18b0a4]/30 rounded-lg bg-[#18b0a4]/5">
+                  <div className="flex items-center gap-4">
+                    <div className="relative">
+                      <SupabaseImage
+                        src={projectLogo || currentProject?.logo || "/placeholder.svg"}
+                        alt="Logo preview"
+                        width={80}
+                        height={80}
+                        className="rounded-lg border border-[#18b0a4]/20 object-contain bg-white shadow-sm"
+                        fallbackSrc="/placeholder.svg"
+                      />
+                      {projectLogoFile && (
+                        <div className="absolute -top-2 -right-2 bg-green-500 text-white rounded-full p-1 text-xs">
+                          <CheckCircle className="h-3 w-3" />
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex-1">
+                      <p className="text-sm font-medium text-gray-900">
+                        {projectLogoFile ? "Vista previa" : "Logo actual"}
+                      </p>
+                      {projectLogoFile && (
+                        <p className="text-xs text-gray-600 mt-1">
+                          {projectLogoFile.name} ({(projectLogoFile.size / 1024).toFixed(1)} KB)
+                        </p>
+                      )}
+                      <p className="text-xs text-[#18b0a4] mt-1">
+                        {projectLogoFile ? "Se subirá al guardar" : "Almacenado en Supabase"}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="text-red-500 hover:text-red-700 transition-colors p-1"
+                      onClick={handleRemoveLogo}
+                      title="Eliminar logo"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
               )}
+              
+              {/* Upload Area */}
+              <div className="flex items-center justify-center w-full">
+                <label
+                  htmlFor="project-logo-upload"
+                  className="flex flex-col items-center justify-center w-full h-32 border-2 border-gray-300 border-dashed rounded-lg cursor-pointer bg-gray-50 hover:bg-gray-100 transition-colors group"
+                >
+                  <div className="flex flex-col items-center justify-center pt-5 pb-6">
+                    <Upload className="w-8 h-8 mb-2 text-gray-400 group-hover:text-[#18b0a4] transition-colors" />
+                    <p className="mb-2 text-sm text-gray-500 group-hover:text-gray-700">
+                      <span className="font-semibold">{projectLogo ? "Cambiar" : "Subir"} logo</span>
+                    </p>
+                    <p className="text-xs text-gray-500">PNG, JPG, GIF hasta 5MB</p>
+                  </div>
+                  <input
+                    id="project-logo-upload"
+                    type="file"
+                    accept="image/*"
+                    onChange={handleLogoFileChange}
+                    className="hidden"
+                  />
+                </label>
+              </div>
             </div>
           </div>
           <DialogFooter>

@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useCallback } from "react"
+import { useState, useEffect, useCallback, useRef } from "react"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -39,6 +39,7 @@ interface DisplayCondition {
 interface DisplayLogic {
   enabled: boolean
   conditions: DisplayCondition[]
+  logicalOperator?: "AND" | "OR"
 }
 
 interface SkipLogic {
@@ -133,57 +134,68 @@ function ValueSelector({
     return null
   }
 
-  // For multiple choice and checkbox questions, show option selector
-  if (
-    (sourceQuestion.type === "multiple_choice" || sourceQuestion.type === "checkbox") &&
-    sourceQuestion.options?.length > 0
-  ) {
-    if (sourceQuestion.type === "checkbox" && (operator === "contains" || operator === "not_contains")) {
-      // For checkbox with contains/not_contains, allow multiple selection
+  // For multiple choice, checkbox questions, and matrix with checkbox cells, show option selector
+  if (((sourceQuestion.type === "multiple_choice" || sourceQuestion.type === "checkbox") && sourceQuestion.options?.length > 0) ||
+      (sourceQuestion.type === "matrix" && sourceQuestion.config?.matrixCellType === "checkbox" && (sourceQuestion.matrixCols?.length ?? 0) > 0)) {
+    // Checkbox + contains/not_contains -> multi-select checkboxes
+    if ((sourceQuestion.type === "checkbox" || 
+        (sourceQuestion.type === "matrix" && sourceQuestion.config?.matrixCellType === "checkbox")) && 
+        (operator === "contains" || operator === "not_contains")) {
       const selectedValues = value ? value.split(",") : []
-
+      // For matrix, use matrixCols as options; for checkbox, use options
+      const availableOptions = sourceQuestion.type === "matrix" ? sourceQuestion.matrixCols : sourceQuestion.options
       return (
         <div className="space-y-2 p-3 border rounded-lg bg-gray-50 max-w-xs">
           <Label className="text-xs font-medium">Seleccionar opciones:</Label>
-              {sourceQuestion.options.map((option: any, index: number) => (
-                <div key={index} className="flex items-center space-x-2">
-                  <Checkbox
-                    id={`option-${index}`}
-                    checked={selectedValues.includes(getOptionValue(option))}
-                    onCheckedChange={(checked) => {
-                      let newValues = [...selectedValues]
-                      if (checked) {
-                        newValues.push(getOptionValue(option))
-                      } else {
-                        newValues = newValues.filter((v) => v !== getOptionValue(option))
-                      }
-                      onChange(newValues.join(","))
-                    }}
-                  />
-                  <Label htmlFor={`option-${index}`} className="text-sm cursor-pointer">
-                    {getOptionLabel(option)}
-                  </Label>
-                </div>
-              ))}
+          {availableOptions?.map((option: any, optionIndex: number) => {
+            const optLabel = sourceQuestion.type === "matrix" ? String(option) : stripHtmlTags(getOptionLabel(option))
+            const optValue = sourceQuestion.type === "matrix" ? String(option) : getOptionValue(option)
+            const checked = selectedValues.includes(optValue)
+            return (
+              <div key={optionIndex} className="flex items-center space-x-2">
+                <Checkbox
+                  id={`option-${optionIndex}`}
+                  checked={checked}
+                  onCheckedChange={(checked) => {
+                    let newValues = [...selectedValues]
+                    if (checked) {
+                      newValues.push(optValue)
+                    } else {
+                      newValues = newValues.filter((v) => v !== optValue)
+                    }
+                    onChange(newValues.join(","))
+                  }}
+                />
+                <Label htmlFor={`option-${optionIndex}`} className="text-sm cursor-pointer">
+                  {optLabel}
+                </Label>
+              </div>
+            )
+          })}
         </div>
       )
-    } else {
-      // For single selection
-      return (
-        <Select value={value} onValueChange={onChange}>
-          <SelectTrigger className="w-[200px]">
-            <SelectValue placeholder="Seleccionar opción" />
-          </SelectTrigger>
-          <SelectContent>
-            {sourceQuestion.options.map((option: any, index: number) => (
-                <SelectItem key={index} value={getOptionValue(option)}>
-                {getOptionLabel(option)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      )
     }
+
+    // Single selection -> Select
+    const availableOptions = sourceQuestion.type === "matrix" ? sourceQuestion.matrixCols : sourceQuestion.options
+    return (
+      <Select value={value} onValueChange={onChange}>
+        <SelectTrigger className="w-[200px]">
+          <SelectValue placeholder="Seleccionar opción" />
+        </SelectTrigger>
+        <SelectContent>
+          {availableOptions?.map((option: any, index: number) => {
+            const optLabel = sourceQuestion.type === "matrix" ? String(option) : stripHtmlTags(getOptionLabel(option))
+            const optValue = sourceQuestion.type === "matrix" ? String(option) : getOptionValue(option)
+            return (
+              <SelectItem key={index} value={optValue}>
+                {optLabel}
+              </SelectItem>
+            )
+          })}
+        </SelectContent>
+      </Select>
+    )
   }
 
   // For number questions with range operators, show number input
@@ -230,12 +242,65 @@ function SkipLogicVisualizer({
   onDeleteRule: (index: number) => void;
   onUpdateRule?: (index: number, field: string, value: any) => void;
 }) {
-  // Estados para la nueva regla
+  // Estados para la nueva regla (solo para preguntas sin opciones)
   const [conditionOperator, setConditionOperator] = useState("equals");
   const [conditionValue, setConditionValue] = useState("");
   const [showDestSelectors, setShowDestSelectors] = useState(false);
   const [newSectionId, setNewSectionId] = useState("");
   const [newQuestionId, setNewQuestionId] = useState("");
+
+  // Función para obtener el valor de la opción que se usará para comparar con las reglas
+  const getOptionValue = (option: any) => {
+    if (typeof option === 'object' && option !== null) {
+      return option.value || option.label || String(option);
+    }
+    return String(option);
+  };
+
+  // Función para obtener el destino actual de una opción basado en las reglas
+  const getCurrentDestination = (option: any, optIdx: number) => {
+    const optionValue = getOptionValue(option);
+    const existingRule = rules.find(
+      (r) => (r.condition === 'equals' || r.operator === 'equals') && String(r.value) === optionValue
+    );
+    return existingRule?.targetSectionId || '';
+  };
+
+  // Función para manejar el cambio de destino de una opción
+  const handleDestinationChange = (option: any, optIdx: number, newDestination: string) => {
+    const optionValue = getOptionValue(option);
+    
+    // Buscar si ya existe una regla para esta opción
+    const existingRuleIndex = rules.findIndex(
+      (r) => (r.condition === 'equals' || r.operator === 'equals') && String(r.value) === optionValue
+    );
+
+    if (existingRuleIndex > -1) {
+      // Si existe una regla
+      if (!newDestination || newDestination === '') {
+        // Si el nuevo destino está vacío, eliminar la regla
+        onDeleteRule(existingRuleIndex);
+      } else {
+        // Si hay un nuevo destino, actualizar la regla existente
+        if (onUpdateRule) {
+          onUpdateRule(existingRuleIndex, 'targetSectionId', newDestination);
+        }
+      }
+    } else {
+      // Si no existe una regla y se selecciona un destino, crear nueva regla
+      if (newDestination && newDestination !== '') {
+        onAddRule({
+          condition: 'equals',
+          operator: 'equals',
+          value: optionValue,
+          targetSectionId: newDestination,
+          targetQuestionId: '',
+          targetQuestionText: '',
+          enabled: true,
+        });
+      }
+    }
+  };
 
   // Opciones de operadores
   const operatorOptions = [
@@ -256,7 +321,8 @@ function SkipLogicVisualizer({
 
   // Reset condition value when question type that needs options changes
   useEffect(() => {
-    if (question.type === 'multiple_choice' || question.type === 'checkbox') {
+    if (question.type === 'multiple_choice' || question.type === 'checkbox' || 
+       (question.type === 'matrix' && question.config?.matrixCellType === 'checkbox')) {
         setConditionValue("");
     }
   }, [question.type]);
@@ -280,7 +346,8 @@ function SkipLogicVisualizer({
   return (
     <div className="overflow-x-auto">
       {/* If question has explicit options (multiple_choice, dropdown, checkbox), show per-option jump editor */}
-      {(question.type === 'multiple_choice' || question.type === 'dropdown' || question.type === 'checkbox') &&
+      {((question.type === 'multiple_choice' || question.type === 'dropdown' || question.type === 'checkbox') ||
+        (question.type === 'matrix' && question.config?.matrixCellType === 'checkbox' && question.matrixCols)) &&
         question.options && question.options.length > 0 && (
         <div className="mb-6">
           <h4 className="text-sm font-semibold text-emerald-800 mb-2">Saltos por opción</h4>
@@ -290,16 +357,20 @@ function SkipLogicVisualizer({
                 <tr className="text-left text-xs text-emerald-700">
                   <th className="py-2">Opción</th>
                   <th className="py-2">Saltar a</th>
-                  <th className="py-2">Acción</th>
+                  <th className="py-2 text-center w-16"></th>
                 </tr>
               </thead>
               <tbody>
                 {question.options.map((option, optIdx) => {
-                  // buscar regla existente que aplique a esta opción
+                  // Obtener el destino actual usando la función centralizada
+                  const currentDestination = getCurrentDestination(option, optIdx);
+                  
+                  // Buscar regla existente para esta opción (para mostrar botón eliminar)
+                  const optionValue = getOptionValue(option);
                   const existingRuleIndex = rules.findIndex(
-                    (r) => (r.condition === 'equals' || r.operator === 'equals') && String(r.value) === String(option),
-                  )
-                  const existingRule = existingRuleIndex > -1 ? rules[existingRuleIndex] : null
+                    (r) => (r.condition === 'equals' || r.operator === 'equals') && String(r.value) === optionValue
+                  );
+                  
                   return (
                     <tr key={optIdx} className="border-t">
                           <td className="py-3 align-top">
@@ -331,6 +402,8 @@ function SkipLogicVisualizer({
                                   }
                                 }
                               }
+                              // Always strip HTML tags from the computed labelText so we display only inner text
+                              labelText = stripHtmlTags(labelText)
 
                               if (imageUrl) {
                                 return (
@@ -351,48 +424,32 @@ function SkipLogicVisualizer({
                       <td className="py-2">
                         <select
                           className="border rounded-lg px-3 py-2 bg-white text-emerald-900 focus:ring-2 focus:ring-emerald-400 w-full"
-                          value={existingRule?.targetSectionId || ''}
+                          value={currentDestination}
                           onChange={(e) => {
-                            const dest = e.target.value
-                            // Si existe regla, actualizar destino o eliminar si vacío
-                            if (existingRuleIndex > -1) {
-                              if (!dest) {
-                                onDeleteRule(existingRuleIndex)
-                              } else if (onUpdateRule) {
-                                onUpdateRule(existingRuleIndex, 'targetSectionId', dest)
-                              }
-                            } else {
-                              // crear nueva regla para esta opción
-                              if (dest) {
-                                onAddRule({
-                                  condition: 'equals',
-                                  operator: 'equals',
-                                  value: option,
-                                  targetSectionId: dest,
-                                  targetQuestionId: '',
-                                  targetQuestionText: '',
-                                  enabled: true,
-                                })
-                              }
-                            }
+                            handleDestinationChange(option, optIdx, e.target.value);
                           }}
                         >
                           <option value="">-- Elegir sección --</option>
-                          {allSections.map((s) => (
+                          {allSections.map((s, sIdx) => (
                             <option key={s.id} value={s.id}>
-                              {s.title}
+                              {`${sIdx + 1}. ${s.title}${s.questions?.some(q => q.id === question.id) ? ' (Sección actual)' : ''}`}
                             </option>
                           ))}
                           <option value="END_SURVEY">Finalizar Encuesta</option>
+                          <option value="DISQUALIFY">Descalificar y terminar</option>
                         </select>
                       </td>
-                      <td className="py-2 align-top">
+                      <td className="py-2 align-top text-center">
                         {existingRuleIndex > -1 ? (
-                          <button className="text-red-600 hover:underline" onClick={() => onDeleteRule(existingRuleIndex)}>
-                            Eliminar
+                          <button 
+                            className="text-red-600 hover:text-red-800 hover:bg-red-50 rounded p-1 transition-colors" 
+                            onClick={() => onDeleteRule(existingRuleIndex)}
+                            title="Eliminar regla de salto"
+                          >
+                            <Trash2 className="w-4 h-4" />
                           </button>
                         ) : (
-                          <span className="text-sm text-muted-foreground">Sin salto</span>
+                          <span className="text-sm text-muted-foreground">-</span>
                         )}
                       </td>
                     </tr>
@@ -446,12 +503,13 @@ function SkipLogicVisualizer({
                   onChange={(e) => setNewSectionId(e.target.value)}
                 >
                   <option value="">-- Elegir sección --</option>
-                  {allSections.map((s) => (
+                  {allSections.map((s, sIdx) => (
                     <option key={s.id} value={s.id}>
-                      {s.title}
+                      {`${sIdx + 1}. ${s.title}${s.questions?.some(q => q.id === question.id) ? ' (Sección actual)' : ''}`}
                     </option>
                   ))}
                   <option value="END_SURVEY">Finalizar Encuesta</option>
+                  <option value="DISQUALIFY">Descalificar y terminar</option>
                 </select>
               </div>
 
@@ -554,6 +612,12 @@ export function AdvancedQuestionConfig({
         timeLimit: 0,
         autoAdvance: false,
       },
+      // Configuración de cargas de archivo (solo para preguntas tipo file)
+      fileUploadConfig: baseConfig.fileUploadConfig || { maxFiles: 1 },
+      // displayOnly: mostrar imagen sin input de subida (solo file/image_upload)
+      displayOnly: !!baseConfig.displayOnly,
+      // Ensure likertScale always present with defaults
+      likertScale: baseConfig.likertScale || { min: 1, max: 5, step: 1, labels: {}, showZero: false, zeroLabel: 'No Sabe / No Responde', startPosition: 'left' },
     }
     
     console.log("✅ Configuración inicial creada:", initialConfig)
@@ -620,13 +684,34 @@ export function AdvancedQuestionConfig({
   // Estado para mostrar cuando se está ejecutando la reconciliación
   const [isReconciling, setIsReconciling] = useState(false)
 
+  // Evita que este efecto vuelva a "hidratar" (y por lo tanto pisar) el estado
+  // local mientras el usuario está editando. `question.config` y `allQuestions`
+  // llegan como props recreadas en cada render del padre (nuevas referencias
+  // aunque el contenido no cambie), así que sin esta guarda el efecto se
+  // disparaba en cada render y sobreescribía selecciones que el usuario
+  // acababa de marcar (ej: al elegir 2 opciones en "Lógica de visualización",
+  // solo quedaba guardada la primera porque el efecto reiniciaba el config
+  // local con lo que ya estaba persistido antes de que el usuario terminara).
+  const hydratedForQuestionRef = useRef<string | null>(null)
+
   useEffect(() => {
-    if (isOpen && question.config) {
+    if (!isOpen) {
+      // Al cerrar, permitir que la próxima apertura vuelva a hidratar desde la BD
+      hydratedForQuestionRef.current = null
+      return
+    }
+    if (hydratedForQuestionRef.current === question.id) {
+      // Ya se hidrató para esta pregunta en esta sesión de edición: no pisar
+      // los cambios que el usuario está haciendo en el modal.
+      return
+    }
+    if (question.config) {
+      hydratedForQuestionRef.current = question.id
       console.log("🔍 Modal abierto, configuración de pregunta recibida:", question.config)
-      
+
       // Actualizar la configuración cuando se abre el modal
       const baseConfig = question.config || {}
-      
+
       const updatedConfig = {
         ...baseConfig,
         displayLogic: baseConfig.displayLogic || { enabled: false, conditions: [] },
@@ -648,8 +733,11 @@ export function AdvancedQuestionConfig({
           timeLimit: 0,
           autoAdvance: false,
         },
+        fileUploadConfig: baseConfig.fileUploadConfig || { maxFiles: 1 },
+        displayOnly: !!baseConfig.displayOnly,
+        likertScale: baseConfig.likertScale || { min: 1, max: 5, step: 1, labels: {}, showZero: false, zeroLabel: 'No Sabe / No Responde', startPosition: 'left' },
       }
-      
+
       console.log("🔄 Configuración actualizada en useEffect:", updatedConfig)
       setConfig(updatedConfig)
       
@@ -658,7 +746,7 @@ export function AdvancedQuestionConfig({
         reconcileObsoleteIds()
       }, 100)
     }
-  }, [isOpen, question.config, question.required, reconcileObsoleteIds])
+  }, [isOpen, question.id, question.config, question.required, reconcileObsoleteIds])
 
   // Ejecutar reconciliación automática cuando cambien las preguntas disponibles
   useEffect(() => {
@@ -846,6 +934,7 @@ export function AdvancedQuestionConfig({
       ...config,
       displayLogic: {
         enabled: config.displayLogic?.enabled || false,
+        logicalOperator: config.displayLogic?.logicalOperator || 'AND',
         conditions: (config.displayLogic?.conditions || []).map(condition => {
           const sourceQuestion = allQuestions.find((q: Question) => q.id === condition.questionId)
           if (!sourceQuestion) {
@@ -865,13 +954,63 @@ export function AdvancedQuestionConfig({
         rules: config.skipLogic?.rules || []
       }
     }
-    
-    console.log("✅ Configuración validada a guardar:", validatedConfig)
-    
+
+    // Ensure likertScale normalized and labels coerced to object form
+    const rawLikert = config.likertScale || {}
+    // Accept labels as array or object; persist as { left, center, right }
+    let labelsObj: any = {}
+    if (Array.isArray(rawLikert.labels)) {
+      const arr = rawLikert.labels as string[]
+      if (arr.length >= 1) labelsObj.left = arr[0]
+      if (arr.length >= 2) labelsObj.right = arr[arr.length - 1]
+      if (arr.length >= 3) labelsObj.center = arr[Math.floor(arr.length / 2)]
+    } else if (rawLikert.labels && typeof rawLikert.labels === 'object') {
+      labelsObj = { ...(rawLikert.labels as any) }
+    }
+
+    const normalizedLikert = {
+      min: Number.isFinite(Number(rawLikert.min)) ? Number(rawLikert.min) : 1,
+      max: Number.isFinite(Number(rawLikert.max)) ? Number(rawLikert.max) : 5,
+      step: Number.isFinite(Number(rawLikert.step)) ? Number(rawLikert.step) : 1,
+      labels: labelsObj,
+      showZero: !!rawLikert.showZero,
+      zeroLabel: rawLikert.zeroLabel || 'No Sabe / No Responde',
+      startPosition: rawLikert.startPosition || 'left'
+    }
+
+    // Normalize file upload config (if present)
+    const rawFileCfg = config.fileUploadConfig || {}
+    const normalizedFileUploadConfig = {
+      maxFiles: Number.isFinite(Number(rawFileCfg.maxFiles)) ? Number(rawFileCfg.maxFiles) : 1,
+    }
+
+    const finalConfig = {
+      ...validatedConfig,
+      likertScale: normalizedLikert,
+      fileUploadConfig: normalizedFileUploadConfig,
+      // displayOnly: solo para tipos file/image_upload; se preserva si está presente
+      ...(config.displayOnly !== undefined ? { displayOnly: !!config.displayOnly } : {}),
+    }
+
+    console.log("✅ Configuración validada a guardar:", finalConfig)
+
     // Llamar a la función onSave con la configuración validada
-    onSave(validatedConfig)
+    onSave(finalConfig)
     onClose()
   }
+
+  const inputBasedTypes = [
+    "text",
+    "textarea",
+    "email",
+    "phone",
+    "number",
+    "comment_box",
+    "multiple_textboxes",
+    "contact_info",
+    "demographic",
+    // Exclude non-textual types (date/time handled by native pickers) so length validation is not shown
+  ];
 
   const tabs = [
     {
@@ -881,7 +1020,8 @@ export function AdvancedQuestionConfig({
       content: (
         <div className="space-y-6">
           {/* Only meaningful for questions with explicit options */}
-          {(question.type === 'multiple_choice' || question.type === 'checkbox' || question.type === 'dropdown') ? (
+          {(question.type === 'multiple_choice' || question.type === 'checkbox' || question.type === 'dropdown' || 
+            (question.type === 'matrix' && question.config?.matrixCellType === 'checkbox')) ? (
             <Card className="border-2 border-gray-200">
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">
@@ -900,22 +1040,7 @@ export function AdvancedQuestionConfig({
                     />
                   </div>
 
-                  <div className="space-y-2">
-                    <Label className="text-sm font-medium">Permitir "Otro"</Label>
-                    <div className="flex items-center gap-3">
-                      <Switch
-                        checked={Boolean(config.appearance?.allowOther)}
-                        onCheckedChange={(checked) => updateAppearance('allowOther', checked)}
-                        className="data-[state=checked]:bg-emerald-500"
-                      />
-                      <Input
-                        value={config.appearance?.otherText || ''}
-                        onChange={(e) => updateAppearance('otherText', e.target.value)}
-                        placeholder="Etiqueta para 'Otro'"
-                        className="w-full"
-                      />
-                    </div>
-                  </div>
+                  {/* 'Permitir "Otro"' has been moved to the Question Editor UI. */}
                 </div>
 
                 <div className="space-y-2">
@@ -942,9 +1067,65 @@ export function AdvancedQuestionConfig({
             </Card>
           ) : (
             <Card className="border-2 border-gray-100 p-4">
-              <p className="text-sm text-muted-foreground">El panel de Opciones solo aplica para preguntas tipo "multiple_choice", "checkbox" o "dropdown".</p>
+              <p className="text-sm text-muted-foreground">El panel de Opciones solo aplica para preguntas tipo "multiple_choice", "checkbox", "dropdown" o matrices con celdas tipo checkbox.</p>
             </Card>
           )}
+        </div>
+      ),
+    },
+    {
+      id: "files",
+      label: "Archivos",
+      icon: ArrowDown,
+      content: (
+        <div className="space-y-6">
+          <Card className="border-2 border-sky-200">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <ArrowDown className="h-5 w-5 text-sky-600" />
+                Configuración de Archivos
+              </CardTitle>
+              <CardDescription>
+                Controla cuántos archivos puede subir el encuestado para esta pregunta.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label className="text-sm font-medium">Máximo de archivos</Label>
+                  <Input
+                    type="number"
+                    min={1}
+                    value={config.fileUploadConfig?.maxFiles ?? 1}
+                    onChange={(e) => setConfig((prev) => ({
+                      ...prev,
+                      fileUploadConfig: {
+                        ...(prev.fileUploadConfig || {}),
+                        maxFiles: e.target.value ? parseInt(e.target.value) : 1,
+                      }
+                    }))}
+                    className="bg-white"
+                  />
+                  <p className="text-xs text-muted-foreground">Establece cuántos archivos puede adjuntar el encuestado. Valor mínimo 1.</p>
+                </div>
+                <div className="space-y-2 md:col-span-2">
+                  <div className="flex items-center gap-3 p-3 bg-amber-50 border border-amber-200 rounded-lg">
+                    <Switch
+                      checked={!!config.displayOnly}
+                      onCheckedChange={(checked) => setConfig((prev) => ({
+                        ...prev,
+                        displayOnly: checked,
+                      }))}
+                    />
+                    <div>
+                      <Label className="text-sm font-medium cursor-pointer">Solo mostrar (sin respuesta)</Label>
+                      <p className="text-xs text-muted-foreground">El encuestado verá la imagen configurada pero no podrá subir archivos. Útil para mostrar instrucciones o materiales visuales.</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
         </div>
       ),
     },
@@ -954,48 +1135,112 @@ export function AdvancedQuestionConfig({
       icon: AlertCircle,
       content: (
         <div className="space-y-6">
-          <Card className="border-2 border-green-200 bg-gradient-to-br from-white via-green-50/50 to-emerald-100/50">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <AlertCircle className="h-5 w-5 text-green-500" />
-                Validación de Longitud
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <label className="text-sm font-medium text-green-800">Longitud mínima</label>
-                  <Input
-                    type="number"
-                    value={config.validation?.minLength || ""}
-                    onChange={(e) => updateValidation("minLength", e.target.value ? parseInt(e.target.value) : undefined)}
-                    placeholder="Sin límite"
-                    className="bg-white border-green-300 focus:border-green-500"
-                  />
+          {inputBasedTypes.includes(question.type) ? (
+            <div className="rounded-lg shadow-md bg-white border border-green-100 overflow-hidden">
+              <div className="px-6 py-4 flex items-start gap-4 bg-gradient-to-r from-white to-emerald-50">
+                <div className="flex-shrink-0 mt-1">
+                  <div className="w-10 h-10 rounded-md bg-emerald-100 flex items-center justify-center">
+                    <AlertCircle className="h-5 w-5 text-emerald-600" />
+                  </div>
                 </div>
-                <div className="space-y-2">
-                  <label className="text-sm font-medium text-green-800">Longitud máxima</label>
-                  <Input
-                    type="number"
-                    value={config.validation?.maxLength || ""}
-                    onChange={(e) => updateValidation("maxLength", e.target.value ? parseInt(e.target.value) : undefined)}
-                    placeholder="Sin límite"
-                    className="bg-white border-green-300 focus:border-green-500"
-                  />
+                <div className="flex-1">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-lg font-semibold text-emerald-800 leading-tight">Validación de Longitud</h3>
+                      <p className="text-sm text-muted-foreground mt-1">Aplicable a entradas de texto. Limita la longitud permitida por el encuestado.</p>
+                    </div>
+                  </div>
                 </div>
               </div>
-              <div className="space-y-2">
-                <label className="text-sm font-medium text-green-800">Mensaje de error personalizado</label>
-                <Textarea
-                  value={config.validation?.customMessage || ""}
-                  onChange={(e) => updateValidation("customMessage", e.target.value)}
-                  placeholder="Mensaje que se mostrará cuando la validación falle"
-                  className="bg-white border-green-300 focus:border-green-500"
-                  rows={2}
-                />
+
+              <div className="p-6">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                  <div>
+                    <label className="text-sm font-medium text-emerald-800 block mb-2">Longitud mínima</label>
+                    <Input
+                      type="number"
+                      value={config.validation?.minLength ?? ""}
+                      onChange={(e) => updateValidation("minLength", e.target.value ? parseInt(e.target.value) : undefined)}
+                      placeholder="Sin límite"
+                      className="bg-white border-emerald-200 focus:ring-2 focus:ring-emerald-200 focus:border-emerald-400 transition-shadow"
+                    />
+                    <p className="text-xs text-muted-foreground mt-2">Si se establece, el texto deberá tener al menos este número de caracteres.</p>
+                  </div>
+
+                  <div>
+                    <label className="text-sm font-medium text-emerald-800 block mb-2">Longitud máxima</label>
+                    <Input
+                      type="number"
+                      value={config.validation?.maxLength ?? ""}
+                      onChange={(e) => updateValidation("maxLength", e.target.value ? parseInt(e.target.value) : undefined)}
+                      placeholder="Sin límite"
+                      className="bg-white border-emerald-200 focus:ring-2 focus:ring-emerald-200 focus:border-emerald-400 transition-shadow"
+                    />
+                    <p className="text-xs text-muted-foreground mt-2">Si se establece, el texto no podrá exceder este número de caracteres.</p>
+                  </div>
+                </div>
+
+                <div className="mt-4">
+                  <label className="text-sm font-medium text-emerald-800 block mb-2">Mensaje de error personalizado</label>
+                  <Textarea
+                    value={config.validation?.customMessage || ""}
+                    onChange={(e) => updateValidation("customMessage", e.target.value)}
+                    placeholder="Mensaje que se mostrará cuando la validación falle"
+                    className="bg-white border-emerald-200 focus:ring-2 focus:ring-emerald-200 focus:border-emerald-400 transition-shadow"
+                    rows={2}
+                  />
+                  <p className="text-xs text-muted-foreground mt-2">Si dejas esto vacío se usará el mensaje por defecto del sistema.</p>
+                </div>
               </div>
-            </CardContent>
-          </Card>
+            </div>
+          ) : (
+            <Card className="border-2 border-gray-100 p-4">
+              <p className="text-sm text-muted-foreground">La validación de longitud solo aplica para preguntas que requieren una entrada de texto del usuario.</p>
+            </Card>
+          )}
+
+          {/* Validación específica para multiple_textboxes: mínimo de campos a completar */}
+          {question.type === "multiple_textboxes" && (
+            <div className="rounded-lg shadow-md bg-white border border-blue-100 overflow-hidden mt-4">
+              <div className="px-6 py-4 flex items-start gap-4 bg-gradient-to-r from-white to-blue-50">
+                <div className="flex-shrink-0 mt-1">
+                  <div className="w-10 h-10 rounded-md bg-blue-100 flex items-center justify-center">
+                    <AlertCircle className="h-5 w-5 text-blue-600" />
+                  </div>
+                </div>
+                <div className="flex-1">
+                  <h3 className="text-lg font-semibold text-blue-800 leading-tight">Campos Requeridos</h3>
+                  <p className="text-sm text-muted-foreground mt-1">
+                    Configura cuántos campos de texto debe completar el encuestado.
+                    {question.config?.textboxLabels?.length
+                      ? ` Tienes ${question.config.textboxLabels.length} campo(s) configurado(s).`
+                      : ""}
+                  </p>
+                </div>
+              </div>
+              <div className="p-6">
+                <div>
+                  <label className="text-sm font-medium text-blue-800 block mb-2">
+                    Mínimo de campos a completar
+                  </label>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={question.config?.textboxLabels?.length || 99}
+                    value={config.validation?.minRequiredBoxes ?? ""}
+                    onChange={(e) =>
+                      updateValidation("minRequiredBoxes", e.target.value ? parseInt(e.target.value) : undefined)
+                    }
+                    placeholder="Dejar vacío = todos opcionales"
+                    className="bg-white border-blue-200 focus:ring-2 focus:ring-blue-200 focus:border-blue-400 transition-shadow max-w-xs"
+                  />
+                  <p className="text-xs text-muted-foreground mt-2">
+                    El encuestado deberá completar al menos este número de campos. Si lo dejas vacío, todos los campos son opcionales (salvo que la pregunta sea obligatoria).
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       ),
     },
@@ -1053,6 +1298,37 @@ export function AdvancedQuestionConfig({
                       )}
                     </div>
                     
+                    {/* Selector AND/OR — visible cuando hay 2+ condiciones */}
+                    {(config.displayLogic?.conditions?.length || 0) > 1 && (
+                      <div className="flex items-center gap-3 p-3 bg-green-50 border border-green-200 rounded-lg">
+                        <span className="text-sm font-medium text-green-700">Mostrar pregunta cuando se cumpla:</span>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => updateDisplayLogic('logicalOperator', 'AND')}
+                            className={`px-3 py-1.5 text-sm font-semibold rounded-md border transition-colors ${
+                              (config.displayLogic?.logicalOperator || 'AND') !== 'OR'
+                                ? 'bg-green-600 text-white border-green-600'
+                                : 'bg-white text-green-700 border-green-300 hover:bg-green-50'
+                            }`}
+                          >
+                            Todas las condiciones (Y)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => updateDisplayLogic('logicalOperator', 'OR')}
+                            className={`px-3 py-1.5 text-sm font-semibold rounded-md border transition-colors ${
+                              config.displayLogic?.logicalOperator === 'OR'
+                                ? 'bg-blue-600 text-white border-blue-600'
+                                : 'bg-white text-blue-700 border-blue-300 hover:bg-blue-50'
+                            }`}
+                          >
+                            Cualquier condición (O)
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     {config.displayLogic?.conditions?.map((condition, index) => {
                       console.log(`🔍 Buscando pregunta con ID: ${condition.questionId}`)
                       console.log(`📋 Todas las preguntas:`, allQuestions?.map((q: Question) => ({ id: q.id, text: q.text.substring(0, 30) + '...' })))
@@ -1061,9 +1337,21 @@ export function AdvancedQuestionConfig({
                       
                       console.log(`✅ Pregunta fuente encontrada:`, sourceQuestion)
                       
-                      const [saving, setSaving] = useState(false);
                       return (
-                        <Card key={index} className="bg-gradient-to-br from-white via-green-50/30 to-emerald-100/30 border-2 border-green-200 shadow-lg hover:shadow-xl transition-all duration-300">
+                        <div key={index} className="contents">
+                        {/* Conector AND/OR entre condiciones */}
+                        {index > 0 && (
+                          <div className="flex justify-center -my-1">
+                            <span className={`px-3 py-1 text-xs font-bold rounded-full border ${
+                              config.displayLogic?.logicalOperator === 'OR'
+                                ? 'bg-blue-100 text-blue-700 border-blue-300'
+                                : 'bg-green-100 text-green-700 border-green-300'
+                            }`}>
+                              {config.displayLogic?.logicalOperator === 'OR' ? 'O' : 'Y'}
+                            </span>
+                          </div>
+                        )}
+                        <Card className="bg-gradient-to-br from-white via-green-50/30 to-emerald-100/30 border-2 border-green-200 shadow-lg hover:shadow-xl transition-all duration-300">
                           <CardContent className="pt-6">
                             <div className="space-y-6">
                               {/* Header de la condición */}
@@ -1183,26 +1471,31 @@ export function AdvancedQuestionConfig({
                                       /* Para preguntas de opción múltiple y checkbox */
                                       <div className="space-y-2 p-3 border rounded-lg bg-gray-50 max-w-xs">
                                         <Label className="text-xs font-medium">Seleccionar opciones:</Label>
-                                        {sourceQuestion.options.map((option: any, optionIndex: number) => (
-                                          <div key={optionIndex} className="flex items-center space-x-2">
-                                            <Checkbox
-                                              id={`option-${index}-${optionIndex}`}
-                                              checked={condition.value.includes(option)}
-                                              onCheckedChange={(checked) => {
-                                                let newValues = condition.value ? condition.value.split(",") : []
-                                                if (checked) {
-                                                  newValues.push(option)
-                                                } else {
-                                                  newValues = newValues.filter((v) => v !== option)
-                                                }
-                                                updateDisplayCondition(index, "value", newValues.join(","))
-                                              }}
-                                            />
-                                            <Label htmlFor={`option-${index}-${optionIndex}`} className="text-sm cursor-pointer">
-                                              {option}
-                                            </Label>
-                                          </div>
-                                        ))}
+                                            {sourceQuestion.options.map((option: any, optionIndex: number) => {
+                                              const optLabel = stripHtmlTags(getOptionLabel(option))
+                                              const optValue = getOptionValue(option)
+                                              const checked = (condition.value || '').split(',').includes(optValue)
+                                              return (
+                                                <div key={optionIndex} className="flex items-center space-x-2">
+                                                  <Checkbox
+                                                    id={`option-${index}-${optionIndex}`}
+                                                    checked={checked}
+                                                    onCheckedChange={(checked) => {
+                                                      let newValues = condition.value ? condition.value.split(",") : []
+                                                      if (checked) {
+                                                        newValues.push(optValue)
+                                                      } else {
+                                                        newValues = newValues.filter((v) => v !== optValue)
+                                                      }
+                                                      updateDisplayCondition(index, "value", newValues.join(","))
+                                                    }}
+                                                  />
+                                                  <Label htmlFor={`option-${index}-${optionIndex}`} className="text-sm cursor-pointer">
+                                                    {optLabel}
+                                                  </Label>
+                                                </div>
+                                              )
+                                            })}
                                       </div>
                                     ) : (
                                       /* Para preguntas de texto o número */
@@ -1217,32 +1510,10 @@ export function AdvancedQuestionConfig({
                                 </div>
                               )}
 
-                              {/* Botón Guardar condición */}
-                              <div className="flex justify-end pt-2">
-                                <Button
-                                  variant="default"
-                                  size="sm"
-                                  disabled={saving}
-                                  onClick={async () => {
-                                    setSaving(true);
-                                    // Simula guardado (puedes poner aquí lógica real de guardado si lo necesitas)
-                                    await new Promise(res => setTimeout(res, 1000));
-                                    setSaving(false);
-                                  }}
-                                  className="bg-green-600 hover:bg-green-700 text-white flex items-center gap-2"
-                                >
-                                  {saving && (
-                                    <svg className="animate-spin h-4 w-4 mr-1 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
-                                    </svg>
-                                  )}
-                                  {saving ? 'Guardando...' : 'Guardar condición'}
-                                </Button>
-                              </div>
                             </div>
                           </CardContent>
                         </Card>
+                        </div>
                       )
                     })}
                   </div>
@@ -1337,16 +1608,17 @@ export function AdvancedQuestionConfig({
                         variant="outline"
                         size="sm"
                         onClick={() => {
-                          const updatedConfig = {
-                            ...config,
+                          // Apply preset but preserve existing likert metadata (labels, showZero, zeroLabel, startPosition)
+                          setConfig((prev) => ({
+                            ...prev,
                             likertScale: {
+                              ...(prev.likertScale || {}),
                               min: scale.min,
                               max: scale.max,
                               step: 1,
-                              startPosition: 'left'
+                              startPosition: prev.likertScale?.startPosition || 'left'
                             }
-                          }
-                          setConfig(updatedConfig)
+                          }))
                         }}
                         className={`border-blue-300 text-blue-700 hover:bg-blue-50 hover:border-blue-400 ${
                           config.likertScale?.min === scale.min && config.likertScale?.max === scale.max 
@@ -1371,12 +1643,12 @@ export function AdvancedQuestionConfig({
                       <Label>Valor mínimo</Label>
                       <Input
                         type="number"
-                        value={config.likertScale?.min || 1}
+                        value={config.likertScale?.min ?? 1}
                         onChange={(e) => {
                           const updatedConfig = {
                             ...config,
                             likertScale: {
-                              ...config.likertScale,
+                              ...(config.likertScale || {}),
                               min: parseInt(e.target.value) || 1
                             }
                           }
@@ -1392,12 +1664,12 @@ export function AdvancedQuestionConfig({
                       <Label>Valor máximo</Label>
                       <Input
                         type="number"
-                        value={config.likertScale?.max || 5}
+                        value={config.likertScale?.max ?? 5}
                         onChange={(e) => {
                           const updatedConfig = {
                             ...config,
                             likertScale: {
-                              ...config.likertScale,
+                              ...(config.likertScale || {}),
                               max: parseInt(e.target.value) || 5
                             }
                           }
@@ -1413,12 +1685,12 @@ export function AdvancedQuestionConfig({
                       <Label>Tamaño del paso</Label>
                       <Input
                         type="number"
-                        value={config.likertScale?.step || 1}
+                        value={config.likertScale?.step ?? 1}
                         onChange={(e) => {
                           const updatedConfig = {
                             ...config,
                             likertScale: {
-                              ...config.likertScale,
+                              ...(config.likertScale || {}),
                               step: parseInt(e.target.value) || 1
                             }
                           }
@@ -1447,9 +1719,9 @@ export function AdvancedQuestionConfig({
                         const updatedConfig = {
                           ...config,
                           likertScale: {
-                            ...config.likertScale,
+                            ...(config.likertScale || {}),
                             labels: {
-                              ...config.likertScale?.labels,
+                              ...(config.likertScale?.labels || {}),
                               left: e.target.value
                             }
                           }
@@ -1470,9 +1742,9 @@ export function AdvancedQuestionConfig({
                         const updatedConfig = {
                           ...config,
                           likertScale: {
-                            ...config.likertScale,
+                            ...(config.likertScale || {}),
                             labels: {
-                              ...config.likertScale?.labels,
+                              ...(config.likertScale?.labels || {}),
                               center: e.target.value
                             }
                           }
@@ -1493,9 +1765,9 @@ export function AdvancedQuestionConfig({
                         const updatedConfig = {
                           ...config,
                           likertScale: {
-                            ...config.likertScale,
+                            ...(config.likertScale || {}),
                             labels: {
-                              ...config.likertScale?.labels,
+                              ...(config.likertScale?.labels || {}),
                               right: e.target.value
                             }
                           }
@@ -1524,7 +1796,7 @@ export function AdvancedQuestionConfig({
                         const updatedConfig = {
                           ...config,
                           likertScale: {
-                            ...config.likertScale,
+                            ...(config.likertScale || {}),
                             showZero: checked
                           }
                         }
@@ -1546,7 +1818,7 @@ export function AdvancedQuestionConfig({
                           const updatedConfig = {
                             ...config,
                             likertScale: {
-                              ...config.likertScale,
+                              ...(config.likertScale || {}),
                               zeroLabel: e.target.value
                             }
                           }
@@ -1558,6 +1830,22 @@ export function AdvancedQuestionConfig({
                       <p className="text-xs text-blue-600">Esta opción aparecerá como "0 = [tu texto]" en la escala</p>
                     </div>
                   )}
+                </div>
+              </div>
+
+              {/* Visualización adicional - mostrar números */}
+              <div className="space-y-4 mt-4">
+                <h4 className="text-lg font-semibold text-blue-800">Visualización</h4>
+                <div className="flex items-center justify-between p-3 bg-white border rounded">
+                  <div>
+                    <div className="font-medium">Mostrar números en la burbuja</div>
+                    <div className="text-xs text-muted-foreground">Si está activo, la burbuja mostrará el número seleccionado; si no, mostrará la etiqueta correspondiente.</div>
+                  </div>
+                  <Switch
+                    checked={Boolean(config.appearance?.showNumbers)}
+                    onCheckedChange={(checked) => updateAppearance('showNumbers', checked)}
+                    className="data-[state=checked]:bg-blue-500"
+                  />
                 </div>
               </div>
 
@@ -1576,7 +1864,7 @@ export function AdvancedQuestionConfig({
                           const updatedConfig = {
                             ...config,
                             likertScale: {
-                              ...config.likertScale,
+                              ...(config.likertScale || {}),
                               startPosition: value
                             }
                           }
@@ -1614,12 +1902,26 @@ export function AdvancedQuestionConfig({
     },
     
   ]
-const visibleTabs = question.type === 'likert'
-  ? tabs
-  : tabs.filter(tab => tab.id !== 'likert');
+const visibleTabs = tabs.filter(tab => {
+    if (tab.id === 'validation' && !inputBasedTypes.includes(question.type)) {
+      return false;
+    }
+    if (tab.id === 'likert') {
+      return question.type === 'likert';
+    }
+    if (tab.id === 'files') {
+      return question.type === 'file' || question.type === 'image_upload';
+    }
+    // For likert questions, only 'logic' and 'likert' tabs are shown.
+    // 'likert' is handled above. 'validation' is handled above.
+    if (question.type === 'likert') {
+      return tab.id === 'logic';
+    }
+    return true;
+  });
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
-      <DialogContent className="max-w-6xl max-h-[90vh] overflow-hidden">
+      <DialogContent className="max-w-[95vw] sm:max-w-6xl max-h-[90vh] overflow-hidden">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-2xl">
             <Settings className="h-6 w-6" />

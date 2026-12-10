@@ -6,6 +6,7 @@ import { useState, useEffect, useMemo, useCallback } from "react"
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 import { useAuth } from "@/components/auth-provider"
+import supabase from "@/lib/supabase/client"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet"
 import {
@@ -24,9 +25,12 @@ import {
 } from "lucide-react"
 import SyncStatus from "@/components/sync-status"
 import { Logo } from "@/components/ui/logo"
+import { useMyPermissions } from "@/hooks/use-permissions"
+import type { ModuleKey } from "@/lib/permissions"
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const { user, signOut } = useAuth()
+  const { can, loading: permissionsLoading } = useMyPermissions()
   const pathname = usePathname()
   const router = useRouter()
   const [open, setOpen] = useState(false)
@@ -37,69 +41,96 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     href: string
     icon: React.ElementType
     disabled?: boolean
+    // Módulo del catálogo de lib/permissions.ts que gatea este ítem. Sin
+    // `module` = siempre visible (Configuración/Control de Versiones no
+    // tienen modelo de permisos propio todavía).
+    module?: ModuleKey
   }
 
-  // Menú simplificado sin permisos - todas las opciones visibles
-  const navigation: NavigationItem[] = useMemo(() => [
-    { 
-      name: "Dashboard", 
-      href: "/dashboard", 
-      icon: LayoutDashboard
+  // AUDITORÍA 2026-08-30: hasta ahora este menú mostraba TODO a cualquiera
+  // ("Menú simplificado sin permisos"), y era el hueco #1 de la auditoría de
+  // permisos — ahora filtra por el permiso EFECTIVO del usuario (default de
+  // su rol + override puntual, ver lib/permissions.ts). Esto es solo UX: el
+  // control real sigue en cada ruta /api/** (requirePermission/requireRole)
+  // y en RLS — ocultar un ítem acá no reemplaza esa protección.
+  const allNavigation: NavigationItem[] = useMemo(() => [
+    {
+      name: "Dashboard",
+      href: "/dashboard",
+      icon: LayoutDashboard,
+      module: "dashboard",
     },
-    { 
-      name: "Empresas", 
-      href: "/companies", 
-      icon: Building2
+    {
+      name: "Empresas",
+      href: "/companies",
+      icon: Building2,
+      module: "companies",
     },
-    { 
-      name: "Proyectos", 
-      href: "/projects", 
-      icon: FolderKanban
+    {
+      name: "Proyectos",
+      href: "/projects",
+      icon: FolderKanban,
+      module: "projects",
     },
-    { 
-      name: "Encuestas", 
-      href: "/surveys", 
-      icon: FileText
+    {
+      name: "Encuestas",
+      href: "/surveys",
+      icon: FileText,
+      module: "surveys",
     },
-    { 
-      name: "Encuestadores", 
-      href: "/surveyors", 
-      icon: Users
-    },
-    { 
-      name: "Usuarios", 
-      href: "/users", 
+    {
+      name: "Encuestadores",
+      href: "/surveyors",
       icon: Users,
-      disabled: true
+      module: "surveyors",
     },
-    { 
-      name: "Zonas", 
-      href: "/zones", 
-      icon: MapPin
+
+    {
+      name: "Usuarios",
+      href: "/users",
+      icon: Users,
+      module: "users",
     },
-    { 
-      name: "Reportes", 
-      href: "/reports", 
-      icon: BarChart3
+    {
+      name: "Zonas",
+      href: "/zones",
+      icon: MapPin,
+      module: "zones",
     },
-    { 
-      name: "Mensajes", 
-      href: "/messages", 
-      icon: MessageSquare
+    {
+      name: "Reportes",
+      href: "/reports",
+      icon: BarChart3,
+      module: "reports",
     },
-    { 
-      name: "Configuración", 
-      href: "/settings", 
+    {
+      name: "Mensajes",
+      href: "/messages",
+      icon: MessageSquare,
+      module: "messages",
+    },
+    {
+      name: "Configuración",
+      href: "/settings",
       icon: Settings,
       disabled: true
     },
-    { 
-      name: "Control de Versiones", 
-      href: "/control", 
+    {
+      name: "Control de Versiones",
+      href: "/control",
       icon: Settings,
       disabled: false
     },
   ], [])
+
+  // Mientras se resuelve el permiso (permissionsLoading) se muestra todo —
+  // evita el parpadeo de "sidebar vacío" al cargar; la protección real está
+  // en el servidor, así que mostrar un ítem de más por un instante no es un
+  // problema de seguridad, solo de UX.
+  const navigation = useMemo(
+    () => allNavigation.filter((item) => !item.module || permissionsLoading || can(item.module, "view")),
+    [allNavigation, permissionsLoading, can],
+  )
 
   // Prefetch de rutas comunes para mejorar la navegación
   useEffect(() => {
@@ -110,6 +141,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     router.prefetch('/companies')
     router.prefetch('/users')
     router.prefetch('/zones')
+    router.prefetch('/tracking')
     router.prefetch('/control')
   }, [router])
 
@@ -126,6 +158,26 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const toggleSidebar = useCallback(() => {
     setOpen(prev => !prev)
   }, [])
+
+  // Guardia de rol: el sidebar ya filtra por permiso (ver `navigation`
+  // arriba), pero eso no le sirve de nada a un encuestador — su superficie
+  // es /portal-encuestador, no este layout en absoluto. Si de todos modos
+  // aterriza acá (link viejo, cambio de rol, o el bug ya corregido en POST
+  // /api/surveyors donde encuestadores creados sin fila en public.users
+  // terminaban aquí por defecto), lo sacamos apenas se detecta. Defensa en
+  // profundidad, no reemplaza corregir el origen.
+  useEffect(() => {
+    if (!user) return
+    let cancelled = false
+    ;(async () => {
+      const { data } = await supabase.from("users").select("role").eq("id", user.id).single()
+      if (cancelled) return
+      if ((data as any)?.role === "surveyor") {
+        router.push("/portal-encuestador")
+      }
+    })()
+    return () => { cancelled = true }
+  }, [user, router])
 
   return (
     <div className="flex h-screen overflow-hidden">
@@ -269,7 +321,16 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       </Sheet>
 
       {/* Main content */}
-      <div className="flex-1 md:ml-64 lg:ml-72 flex flex-col">
+      {/* min-w-0 (feedback 2026-07-29): sin esto, un hijo flex-1 no se
+          encoge por debajo del ancho intrínseco de su contenido — si una
+          página adentro tiene algo ancho (p.ej. la tabla de Encuestas con 5
+          botones de acción por fila), este wrapper crecía para acomodarlo
+          en vez de dejar que el propio overflow-x-auto de esa tabla hiciera
+          scroll interno. Como el contenedor raíz de arriba tiene
+          overflow-hidden, el sobrante simplemente se recortaba sin scrollbar
+          ni aviso — exactamente el "las cosas no cuadran" reportado. Afecta
+          a TODAS las páginas envueltas por este layout, no solo una. */}
+      <div className="flex-1 min-w-0 md:ml-64 lg:ml-72 flex flex-col">
         {/* Top bar */}
         <div className="bg-white border-b border-gray-200 px-4 py-3 flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -279,7 +340,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         </div>
 
         {/* Page content */}
-        <main className="flex-1 overflow-auto bg-gray-50">
+        <main className="flex-1 min-w-0 overflow-auto bg-gray-50">
           {children}
         </main>
       </div>
