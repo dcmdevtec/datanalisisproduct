@@ -939,11 +939,26 @@ export function IndividualResponsesTab({ filterParams, openResponseId, onOpenRes
                     {detail.durationSecs !== null && (
                       <span className="font-mono">{formatDuration(detail.durationSecs)} min</span>
                     )}
-                    {detail.location && (
-                      <span className="flex items-center gap-1 text-blue-500">
-                        <MapPin className="h-3 w-3" /> Con ubicación
-                      </span>
-                    )}
+                    {/* Pedido 10/12/2026: la ubicación de la respuesta
+                        (responses.location, la guardan APK y web en todo
+                        resultado) abre el punto en el mapa, haya o no
+                        pregunta de geolocalización. */}
+                    {(() => {
+                      const lat = Number(detail.location?.lat ?? detail.location?.latitude)
+                      const lng = Number(detail.location?.lng ?? detail.location?.longitude)
+                      if (!detail.location || !Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) return null
+                      return (
+                        <a
+                          href={`https://www.google.com/maps?q=${lat},${lng}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={`${lat.toFixed(5)}, ${lng.toFixed(5)} — ver en el mapa`}
+                          className="flex items-center gap-1 text-blue-600 hover:underline"
+                        >
+                          <MapPin className="h-3 w-3" /> Con ubicación
+                        </a>
+                      )
+                    })()}
                   </div>
                   {/* Stats + progress bar inline */}
                   {stats && stats.total > 0 && (
