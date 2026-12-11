@@ -1389,6 +1389,10 @@ export async function GET(request: NextRequest) {
           descalificadas: s.descalificadas,
           tasaRespuestas: totalRegistros > 0 ? Math.round((s.efectivas / totalRegistros) * 1000) / 10 : 0,
           avgTime: avgSecs > 0 ? `${m}:${String(sec).padStart(2, "0")}` : "—",
+          // Segundos crudos (10/12/2026) para que la tabla calcule el tiempo
+          // promedio ponderado de cada grupo Supervisor/Coordinador.
+          timeSumSecs: Math.round(s.timeDiffs.reduce((a, b) => a + b, 0)),
+          timeCount: s.timeDiffs.length,
           firstResponseAt: s.firstResponseAt,
           lastResponseAt: s.lastResponseAt,
           // Alias para backward compat
@@ -1430,17 +1434,20 @@ export async function GET(request: NextRequest) {
       }
       const entry = surveyPerfMap[sid]
       entry.total++
-      if (r.status === "completed") {
-        entry.completed++
+      if (r.status === "completed") entry.completed++
+      const outcome = resolveOutcome(r)
+      if (outcome === "efectiva") {
+        entry.efectivas++
+        // Ítem 10/12/2026 ("tiempo promedio no cuadra, debería ser el mismo
+        // dato"): solo efectivas, igual que Velocidad de campo y el
+        // Rendimiento por encuestador — antes promediaba toda respuesta
+        // completada (incidencias/abandonos/descalificadas, que son cortas),
+        // y daba 5:54 contra 10:52.
         const start = (r as any).started_at
         if (r.completed_at && start) {
           const diff = (new Date(r.completed_at).getTime() - new Date(start).getTime()) / 1000
           if (diff > 0 && diff < 7200) entry.timeDiffs.push(diff)
         }
-      }
-      const outcome = resolveOutcome(r)
-      if (outcome === "efectiva") {
-        entry.efectivas++
         if (r.created_at) {
           if (!entry.firstEfectivaAt || r.created_at < entry.firstEfectivaAt) entry.firstEfectivaAt = r.created_at
           if (!entry.lastEfectivaAt || r.created_at > entry.lastEfectivaAt) entry.lastEfectivaAt = r.created_at

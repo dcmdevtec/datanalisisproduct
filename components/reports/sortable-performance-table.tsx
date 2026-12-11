@@ -16,10 +16,9 @@ import { Badge } from "@/components/ui/badge"
 // Coordinador ni subtotales). Se reemplaza por un árbol Coordinador >
 // Supervisor > Encuestador, colapsable en ambos niveles, con una fila de
 // subtotal (suma de Total/Incidencias/Abandonadas/Descalificadas/Efectivas
-// + Tasa recalculada) en cada nivel de grupo. Tiempo promedio y las fechas
-// de inicio/fin no se subtotalizan (son valores ya formateados por
-// encuestador, no tiene sentido promediar texto "m:ss" sin los segundos
-// crudos) — esas columnas quedan vacías en las filas de grupo.
+// + Tasa recalculada) en cada nivel de grupo. Desde el 10/12/2026 el grupo
+// también lleva su Tiempo promedio de efectivas (ponderado, con los
+// segundos crudos que manda la API); las fechas de inicio/fin quedan vacías.
 //
 // El orden de columnas sigue siendo ordenable, pero el click en el
 // encabezado solo reordena las filas DE ENCUESTADOR dentro de cada grupo
@@ -40,6 +39,8 @@ export interface SurveyorPerformanceRow {
   efectivas: number
   tasaRespuestas: number
   avgTime: string      // "m:ss" o "—"
+  timeSumSecs?: number // suma de duraciones de efectivas (para el promedio de grupo)
+  timeCount?: number   // efectivas con duración medible
   completionRate: number
   firstResponseAt: string | null
   lastResponseAt: string | null
@@ -84,6 +85,18 @@ interface Subtotal {
   descalificadas: number
   efectivas: number
   tasaRespuestas: number
+  avgTime: string
+}
+
+// Tiempo promedio del grupo (10/12/2026): promedio ponderado de las
+// efectivas de todo el grupo (suma de segundos / cantidad), no promedio de
+// promedios — mismo criterio que el promedio de cada encuestador.
+function groupAvgTime(rows: SurveyorPerformanceRow[]): string {
+  const secs = rows.reduce((s, r) => s + (r.timeSumSecs ?? 0), 0)
+  const n = rows.reduce((s, r) => s + (r.timeCount ?? 0), 0)
+  if (n === 0) return "—"
+  const avg = Math.round(secs / n)
+  return `${Math.floor(avg / 60)}:${String(avg % 60).padStart(2, "0")}`
 }
 
 function sumRows(rows: SurveyorPerformanceRow[]): Subtotal {
@@ -95,6 +108,7 @@ function sumRows(rows: SurveyorPerformanceRow[]): Subtotal {
   return {
     totalRegistros, incidencias, abandonadas, descalificadas, efectivas,
     tasaRespuestas: totalRegistros > 0 ? Math.round((efectivas / totalRegistros) * 1000) / 10 : 0,
+    avgTime: groupAvgTime(rows),
   }
 }
 
@@ -258,7 +272,8 @@ export function SortablePerformanceTable({ rows }: SortablePerformanceTableProps
                   <td className="p-2.5 text-center font-semibold" style={{ color: coordGroup.subtotal.tasaRespuestas >= 80 ? "#18b0a4" : coordGroup.subtotal.tasaRespuestas >= 50 ? "#f59e0b" : "#ef4444" }}>
                     {formatPercent(coordGroup.subtotal.tasaRespuestas)}
                   </td>
-                  <td colSpan={3} />
+                  <td className="p-2.5 text-center text-xs font-mono font-semibold">{coordGroup.subtotal.avgTime}</td>
+                  <td colSpan={2} />
                 </tr>
 
                 {!coordCollapsed && coordGroup.supervisorGroups.map((supGroup) => {
@@ -287,7 +302,8 @@ export function SortablePerformanceTable({ rows }: SortablePerformanceTableProps
                         <td className="p-2 text-center text-xs font-semibold" style={{ color: supGroup.subtotal.tasaRespuestas >= 80 ? "#18b0a4" : supGroup.subtotal.tasaRespuestas >= 50 ? "#f59e0b" : "#ef4444" }}>
                           {formatPercent(supGroup.subtotal.tasaRespuestas)}
                         </td>
-                        <td colSpan={3} />
+                        <td className="p-2 text-center text-xs font-mono font-semibold text-muted-foreground">{supGroup.subtotal.avgTime}</td>
+                        <td colSpan={2} />
                       </tr>
 
                       {!supCollapsed && sortRows(supGroup.rows).map((row, i) => (

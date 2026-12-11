@@ -433,6 +433,8 @@ function ReportsPageContent() {
     efectivas: s.efectivas,
     tasaRespuestas: s.tasaRespuestas,
     avgTime: s.avgTime ?? "—",
+    timeSumSecs: (s as any).timeSumSecs ?? 0,
+    timeCount: (s as any).timeCount ?? 0,
     completionRate: s.completionRate,
     firstResponseAt: s.firstResponseAt ?? null,
     lastResponseAt: s.lastResponseAt ?? null,
