@@ -7,9 +7,10 @@ import {
   ResponsiveContainer, PieChart, Pie, Cell, Legend,
   LineChart, Line, AreaChart, Area,
 } from "recharts"
-import { Loader2, AlertCircle, CheckCircle2, XCircle, AlertTriangle, Clock, Users, TrendingUp } from "lucide-react"
+import { Loader2, AlertCircle, CheckCircle2, XCircle, AlertTriangle, Clock, Users, TrendingUp, UserX } from "lucide-react"
 import { Logo } from "@/components/ui/logo"
 import { formatPercent } from "@/lib/format"
+import { QuestionChart, DEFAULT_PALETTE, type ChartType } from "@/components/reports/question-chart"
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 interface Meta {
@@ -29,6 +30,7 @@ interface Summary {
   efectivas: number
   incidencias: number
   abandonadas: number
+  descalificadas?: number
   tasaRespuestasEfectivas: number
   responsesTimeline: { date: string; count: number }[]
 }
@@ -54,6 +56,10 @@ interface QuestionBreakdown {
   // QuestionCard) — cuando viene, manda sobre el criterio por defecto
   // (pie si hay pocas opciones, barras si hay muchas).
   chartType?: string | null
+  // Configuración completa guardada en "Análisis de resultados" (10/12/2026):
+  // el link debe verse igual — tipo, etiquetas, tabla y colores por opción.
+  chartSettings?: { chartType: string | null; showLabels: boolean; showTable: boolean; colorOverrides: Record<string, string> } | null
+  timeline?: { date: string; count: number }[]
 }
 
 interface ReportData {
@@ -211,8 +217,12 @@ function QuestionCard({ q, index }: { q: QuestionBreakdown; index: number }) {
   // hay ≤6 opciones) no coincidía con eso, y el link compartido mostraba
   // torta aunque el admin viera barras. Torta/Anillo solo se usan cuando
   // se guardó explícitamente ese chartType.
-  const isPie = isChoice && (q.chartType === "pie" || q.chartType === "donut")
-  const isBar = isChoice && !isPie
+  const VALID_TYPES: ChartType[] = ["pie", "donut", "barsV", "barsH", "trend"]
+  const savedType = (q.chartSettings?.chartType ?? q.chartType) as ChartType | null
+  const chartType: ChartType = savedType && VALID_TYPES.includes(savedType) ? savedType : "barsH"
+  const showLabels = q.chartSettings ? q.chartSettings.showLabels !== false : true
+  const showTable = q.chartSettings?.showTable === true
+  const colorOverrides = q.chartSettings?.colorOverrides ?? {}
 
   return (
     <div className="bg-white border border-gray-100 rounded-2xl shadow-sm p-5 mb-4">
@@ -226,57 +236,42 @@ function QuestionCard({ q, index }: { q: QuestionBreakdown; index: number }) {
         </div>
       </div>
 
-      {/* Choice: pie chart */}
-      {isPie && (
-        <div className="flex flex-col md:flex-row gap-4 items-center">
-          <div className="w-full md:w-1/2" style={{ height: 220 }}>
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={q.choices}
-                  dataKey="count"
-                  nameKey="label"
-                  cx="50%"
-                  cy="50%"
-                  outerRadius={90}
-                  labelLine={false}
-                  label={RenderCustomLabel}
-                >
-                  {(q.choices ?? []).map((_, i) => (
-                    <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />
-                  ))}
-                </Pie>
-                <Tooltip formatter={(v: any, name: any) => [`${v} (${(q.choices ?? []).find(c => c.label === name)?.percentage ?? 0}%)`, name]} />
-              </PieChart>
-            </ResponsiveContainer>
-          </div>
-          <div className="w-full md:w-1/2 space-y-2">
-            {(q.choices ?? []).map((c, i) => (
-              <div key={i} className="flex items-center gap-2">
-                <span className="w-3 h-3 rounded-full flex-shrink-0" style={{ background: CHART_COLORS[i % CHART_COLORS.length] }} />
-                <span className="text-sm text-gray-700 flex-1 truncate">{c.label}</span>
-                <span className="text-sm font-semibold text-gray-900 tabular-nums">{c.count}</span>
-                <span className="text-xs text-gray-400 w-10 text-right tabular-nums">{formatPercent(c.percentage)}</span>
+      {/* Choice: misma gráfica y tabla que "Análisis de resultados"
+          (components/reports/question-chart.tsx), con la configuración que
+          dejó el admin: tipo, etiquetas, tabla y colores por opción. */}
+      {isChoice && (
+        <div>
+          <QuestionChart
+            type={chartType}
+            distribution={q.choices ?? []}
+            timeline={q.timeline ?? []}
+            showLabels={showLabels}
+            colorOverrides={colorOverrides}
+          />
+          {showTable && (
+            <div className="rounded-md border border-gray-100 overflow-hidden mt-2">
+              <div className="grid grid-cols-3 p-2 text-xs font-semibold text-gray-500 uppercase bg-gray-50 border-b border-gray-100">
+                <span>Opción</span>
+                <span className="text-center">Respuestas</span>
+                <span className="text-center">%</span>
               </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Choice: horizontal bar chart for many options */}
-      {isBar && (
-        <div style={{ height: Math.max(180, (q.choices?.length ?? 0) * 36) }}>
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart layout="vertical" data={q.choices ?? []} margin={{ left: 8, right: 24, top: 4, bottom: 4 }}>
-              <CartesianGrid strokeDasharray="3 3" horizontal={false} />
-              <XAxis type="number" tick={{ fontSize: 11 }} />
-              <YAxis type="category" dataKey="label" width={160} tick={{ fontSize: 11 }} />
-              <Tooltip formatter={(v: any, _: any, p: any) => [`${v} (${formatPercent(p.payload.percentage)})`, "Respuestas"]} />
-              <Bar dataKey="count" radius={[0, 4, 4, 0]}>
-                {(q.choices ?? []).map((_, i) => <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />)}
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
+              <div className="divide-y divide-gray-100">
+                {(q.choices ?? []).map((d, i) => (
+                  <div key={i} className="grid grid-cols-3 p-2 text-sm items-center">
+                    <div className="flex items-center gap-2 text-gray-700">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+                        style={{ background: colorOverrides[d.label] || DEFAULT_PALETTE[i % DEFAULT_PALETTE.length] }}
+                      />
+                      {d.label}
+                    </div>
+                    <div className="text-center font-medium text-gray-900 tabular-nums">{d.count}</div>
+                    <div className="text-center text-gray-500 tabular-nums">{formatPercent(d.percentage)}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -479,12 +474,13 @@ export default function ResultsClient() {
         {activeSection === "resumen" && (
           <div>
             {/* KPI cards */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 mb-6">
               {[
                 { icon: <Users className="h-4 w-4" />, label: "Total respuestas", value: summary.totalResponses, color: "text-[#18b0a4]" },
                 { icon: <CheckCircle2 className="h-4 w-4" />, label: "Efectivas", value: summary.efectivas, color: "text-emerald-600" },
                 { icon: <AlertTriangle className="h-4 w-4" />, label: "Incidencias", value: summary.incidencias, color: "text-amber-500" },
                 { icon: <XCircle className="h-4 w-4" />, label: "Abandonadas", value: summary.abandonadas, color: "text-red-500" },
+                { icon: <UserX className="h-4 w-4" />, label: "Descalificadas", value: summary.descalificadas ?? 0, color: "text-purple-600" },
               ].map((kpi) => (
                 <div key={kpi.label} className="bg-white rounded-2xl border border-gray-100 shadow-sm p-4">
                   <div className={`flex items-center gap-1.5 text-xs font-medium mb-2 ${kpi.color}`}>
@@ -580,6 +576,7 @@ export default function ResultsClient() {
                     <th className="px-4 py-3 text-right">Efectivas</th>
                     <th className="px-4 py-3 text-right">Incidencias</th>
                     <th className="px-4 py-3 text-right">Abandonadas</th>
+                    <th className="px-4 py-3 text-right">Descalificadas</th>
                     <th className="px-4 py-3 text-right">Tasa</th>
                   </tr>
                 </thead>
@@ -591,6 +588,7 @@ export default function ResultsClient() {
                       <td className="px-4 py-3 text-right tabular-nums text-emerald-600 font-medium">{s.efectivas}</td>
                       <td className="px-4 py-3 text-right tabular-nums text-amber-500">{s.incidencias}</td>
                       <td className="px-4 py-3 text-right tabular-nums text-red-500">{s.abandonadas}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-purple-600">{s.descalificadas ?? 0}</td>
                       <td className="px-4 py-3 text-right">
                         <span className={`font-semibold tabular-nums ${s.tasaRespuestas >= 80 ? "text-emerald-600" : s.tasaRespuestas >= 50 ? "text-amber-500" : "text-red-500"}`}>
                           {formatPercent(s.tasaRespuestas)}

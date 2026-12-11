@@ -122,7 +122,7 @@ export async function GET(
   // decidía solo por cantidad de opciones) — mismo criterio que
   // questionSortConfig arriba, para que "Compartir link" muestre la misma
   // gráfica que dejó armada el admin.
-  const questionChartSettings: Record<string, { chartType?: string }> =
+  const questionChartSettings: Record<string, { chartType?: string; showLabels?: boolean; showTable?: boolean; colorOverrides?: Record<string, string> }> =
     (survey as any)?.settings?.reportQuestionChartSettings && typeof (survey as any).settings.reportQuestionChartSettings === "object"
       ? (survey as any).settings.reportQuestionChartSettings
       : {}
@@ -139,7 +139,7 @@ export async function GET(
   // 3. Fetch responses
   let responsesQuery = admin
     .from("responses")
-    .select("id, survey_id, created_at, completed_at, status, outcome, assignment_id")
+    .select("id, survey_id, created_at, started_at, completed_at, status, outcome, assignment_id")
     .eq("survey_id", surveyId)
 
   if (filters.dateFrom) responsesQuery = responsesQuery.gte("created_at", filters.dateFrom)
@@ -180,11 +180,14 @@ export async function GET(
   const completedResponses = responses.filter((r: any) => r.status === "completed").length
   const completionRate = totalResponses > 0 ? Math.round((completedResponses / totalResponses) * 1000) / 10 : 0
 
-  let efectivas = 0, incidencias = 0, abandonadas = 0
+  // Descalificadas aparte (10/12/2026): antes se sumaban a Abandonadas y
+  // el link no cuadraba con Reportes, donde van separadas.
+  let efectivas = 0, incidencias = 0, abandonadas = 0, descalificadas = 0
   for (const r of responses) {
     const outcome = resolveOutcome(r)
     if (outcome === "efectiva") efectivas++
     else if (outcome === "incidencia") incidencias++
+    else if (outcome === "descalificado") descalificadas++
     else abandonadas++
   }
   const tasaRespuestasEfectivas = totalResponses > 0 ? Math.round((efectivas / totalResponses) * 1000) / 10 : 0
@@ -192,8 +195,12 @@ export async function GET(
   const timeDiffs: number[] = []
   for (const r of responses) {
     if (resolveOutcome(r) !== "efectiva") continue
-    if (r.completed_at && r.created_at) {
-      const diff = (new Date(r.completed_at).getTime() - new Date(r.created_at).getTime()) / 1000
+    // Ítem 10/12/2026 ("al compartir el link no calcula el tiempo
+    // promedio"): se medía completed_at - created_at, que se setean juntos al
+    // enviar (siempre ~0). Mismo cálculo que Reportes (app/api/reports):
+    // desde started_at, el inicio real de la encuesta.
+    if (r.completed_at && r.started_at) {
+      const diff = (new Date(r.completed_at).getTime() - new Date(r.started_at).getTime()) / 1000
       if (diff > 0 && diff < 7200) timeDiffs.push(diff)
     }
   }
@@ -249,8 +256,25 @@ export async function GET(
 
   // Build breakdowns (same logic as reports/route.ts)
   const questionBreakdowns = Object.entries(questionMap).map(([qId, qData]) => {
-    const { text, type, options, answers: qAnswers, matrixRows, matrixCols, cellType } = qData
+    const { text, type, options, answers: qAnswers, days, matrixRows, matrixCols, cellType } = qData
     const totalAnswered = qAnswers.length
+    // Línea de tiempo por pregunta (gráfica "Tendencia"), igual que Reportes.
+    const dayCounts: Record<string, number> = {}
+    for (const d of (days as string[]) || []) dayCounts[d] = (dayCounts[d] || 0) + 1
+    const timeline = Object.entries(dayCounts).sort(([x], [y]) => x.localeCompare(y)).map(([date, count]) => ({ date, count }))
+    // Ítem 10/12/2026 ("en el link no aparece igual que como se configura,
+    // no aparece la tabla"): se manda la configuración completa de la
+    // gráfica que dejó el admin — tipo, etiquetas, tabla y colores por
+    // opción — no solo el tipo.
+    const saved = questionChartSettings[qId] as any
+    const chartSettings = saved && typeof saved === "object"
+      ? {
+          chartType: typeof saved.chartType === "string" ? saved.chartType : null,
+          showLabels: saved.showLabels !== false,
+          showTable: saved.showTable === true,
+          colorOverrides: saved.colorOverrides && typeof saved.colorOverrides === "object" ? saved.colorOverrides : {},
+        }
+      : null
 
     // ── Matriz ─────────────────────────────────────────────────────────────────
     if (type === "matrix" && matrixRows.length > 0) {
@@ -330,7 +354,7 @@ export async function GET(
         })
         if (customSort.dir === "desc") choices.reverse()
       }
-      return { questionId: qId, text, type, totalAnswered, choices, numericStats: null, textAnswers: [], chartType: questionChartSettings[qId]?.chartType ?? null }
+      return { questionId: qId, text, type, totalAnswered, choices, numericStats: null, textAnswers: [], chartType: chartSettings?.chartType ?? null, chartSettings, timeline }
     }
 
     if (["rating", "nps", "likert", "scale"].includes(type)) {
@@ -381,17 +405,18 @@ export async function GET(
     const assignmentById: Record<string, any> = {}
     for (const a of (rawAssignments as any[] || [])) assignmentById[a.id] = a
 
-    const surveyorMap: Record<string, { name: string; efectivas: number; incidencias: number; abandonadas: number; totalRegistros: number }> = {}
+    const surveyorMap: Record<string, { name: string; efectivas: number; incidencias: number; abandonadas: number; descalificadas: number; totalRegistros: number }> = {}
     for (const r of responses) {
       const assignment = assignmentById[r.assignment_id]
       if (!assignment?.surveyors) continue
       const sid = assignment.surveyor_id
       const sname = assignment.surveyors?.name || "Desconocido"
-      if (!surveyorMap[sid]) surveyorMap[sid] = { name: sname, efectivas: 0, incidencias: 0, abandonadas: 0, totalRegistros: 0 }
+      if (!surveyorMap[sid]) surveyorMap[sid] = { name: sname, efectivas: 0, incidencias: 0, abandonadas: 0, descalificadas: 0, totalRegistros: 0 }
       const outcome = resolveOutcome(r)
       surveyorMap[sid].totalRegistros++
       if (outcome === "efectiva") surveyorMap[sid].efectivas++
       else if (outcome === "incidencia") surveyorMap[sid].incidencias++
+      else if (outcome === "descalificado") surveyorMap[sid].descalificadas++
       else surveyorMap[sid].abandonadas++
     }
     surveyorPerformance = Object.values(surveyorMap).map((s) => ({
@@ -421,6 +446,7 @@ export async function GET(
       efectivas,
       incidencias,
       abandonadas,
+      descalificadas,
       tasaRespuestasEfectivas,
       responsesTimeline,
     },
