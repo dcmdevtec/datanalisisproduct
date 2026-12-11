@@ -46,6 +46,8 @@ interface SurveyorLocation {
   email: string
   phone_number: string
   status: "active" | "inactive" | "offline"
+  // Cierre de sesión remoto pedido y aún no aplicado por el dispositivo.
+  force_logout_requested_at?: string | null
   current_location: {
     latitude: number
     longitude: number
@@ -347,8 +349,9 @@ export default function SurveyorsPage() {
       }
       toast({
         title: "Cierre de sesión solicitado",
-        description: `${target.name} quedará desconectado en los próximos segundos.`,
+        description: `${target.name} se desconectará apenas su dispositivo se comunique (portal web: menos de 30 s; APK: según su versión). Mientras tanto verás "Cierre pendiente".`,
       })
+      fetchSurveyorLocations()
     } catch (err: any) {
       toast({
         title: "Error",
@@ -943,6 +946,15 @@ export default function SurveyorsPage() {
                               )}
 
                               <div className="flex flex-col items-end gap-1">
+                                {surveyor.force_logout_requested_at && (
+                                  <Badge
+                                    variant="outline"
+                                    className="text-[10px] border-red-300 text-red-600 bg-red-50"
+                                    title={`Pedido el ${new Date(surveyor.force_logout_requested_at).toLocaleString("es-CO", { timeZone: "America/Bogota" })}; se aplica cuando el dispositivo se comunique`}
+                                  >
+                                    Cierre pendiente
+                                  </Badge>
+                                )}
                                 <Badge
                                   variant="outline"
                                   className={`text-xs ${

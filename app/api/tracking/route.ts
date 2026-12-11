@@ -204,13 +204,19 @@ export async function GET(request: Request) {
       new Set((trackingData || []).map((item: any) => item.surveyor_id).filter(Boolean))
     )
     let lastLogoutMap: Record<string, string | null> = {}
+    let forceLogoutPendingMap: Record<string, string | null> = {}
     if (surveyorIdsForLogout.length > 0) {
       const { data: logoutRows } = await supabase
         .from("surveyors")
-        .select("id, last_logout_at")
+        .select("id, last_logout_at, force_logout_requested_at")
         .in("id", surveyorIdsForLogout)
       lastLogoutMap = Object.fromEntries(
         (logoutRows || []).map((r: any) => [r.id, r.last_logout_at])
+      )
+      // Cierre de sesión remoto pedido y aún no aplicado por el dispositivo
+      // (10/12/2026) — la pantalla lo muestra como "Cierre pendiente".
+      forceLogoutPendingMap = Object.fromEntries(
+        (logoutRows || []).map((r: any) => [r.id, r.force_logout_requested_at ?? null])
       )
     }
 
@@ -284,6 +290,7 @@ export async function GET(request: Request) {
         phone_number: item.surveyor_phone || "",
         status,
         in_app,  // true=en la app, false=background, null=APK no reporta este campo aún
+        force_logout_requested_at: forceLogoutPendingMap[item.surveyor_id] ?? null,
         today_total_registros: todayStats.total,
         today_efectivas: todayStats.efectivas,
         today_first_response_at: todayStats.firstResponseAt,
@@ -458,13 +465,19 @@ export async function POST(request: Request) {
       new Set((trackingData || []).map((item: any) => item.surveyor_id).filter(Boolean))
     )
     let lastLogoutMap: Record<string, string | null> = {}
+    let forceLogoutPendingMap: Record<string, string | null> = {}
     if (surveyorIdsForLogout.length > 0) {
       const { data: logoutRows } = await supabase
         .from("surveyors")
-        .select("id, last_logout_at")
+        .select("id, last_logout_at, force_logout_requested_at")
         .in("id", surveyorIdsForLogout)
       lastLogoutMap = Object.fromEntries(
         (logoutRows || []).map((r: any) => [r.id, r.last_logout_at])
+      )
+      // Cierre de sesión remoto pedido y aún no aplicado por el dispositivo
+      // (10/12/2026) — la pantalla lo muestra como "Cierre pendiente".
+      forceLogoutPendingMap = Object.fromEntries(
+        (logoutRows || []).map((r: any) => [r.id, r.force_logout_requested_at ?? null])
       )
     }
 
@@ -481,6 +494,7 @@ export async function POST(request: Request) {
         phone_number: item.surveyor_phone || "",
         status,
         in_app,  // true=en la app, false=background, null=APK no reporta este campo aún
+        force_logout_requested_at: forceLogoutPendingMap[item.surveyor_id] ?? null,
         current_location: item.latitude && item.longitude ? {
           latitude: item.latitude,
           longitude: item.longitude,
