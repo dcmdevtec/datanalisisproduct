@@ -7,6 +7,7 @@ import { Readable } from "stream"
 import { bogotaDayKey } from "@/lib/bogota-time"
 import { resolvePreSurveyClips } from "@/lib/audio-attribution"
 import { selectInChunks } from "@/lib/supabase-chunked"
+import { responseShortCode } from "@/lib/survey-database-export"
 
 // GET /api/surveys/[id]/audios/zip?date=YYYY-MM-DD&surveyorId=<uuid> —
 // descarga las grabaciones de audio de una encuesta en un único ZIP,
@@ -111,7 +112,7 @@ async function buildZip({ params }: RouteContext, { dateFilter, surveyorIdFilter
 
     const { data: responses } = await admin
       .from("responses")
-      .select("id, created_at, completed_at, outcome, assignment_id, respondent_id, metadata")
+      .select("id, created_at, started_at, completed_at, outcome, assignment_id, respondent_id, metadata")
       .eq("survey_id", surveyId)
 
     const responseIds = (responses || []).map((r: any) => r.id)
@@ -131,7 +132,7 @@ async function buildZip({ params }: RouteContext, { dateFilter, surveyorIdFilter
     // respuesta sale del mismo módulo que usa el repositorio
     // (lib/audio-attribution.ts), así el ZIP contiene exactamente lo que se
     // ve y se marca en pantalla.
-    const { preClipsByResponseId } = await resolvePreSurveyClips(admin, responses || [])
+    const { preClipsByResponseId, resolvedSurveyorIdByResponseId } = await resolvePreSurveyClips(admin, responses || [])
     const responseIdByShiftClipId = new Map<string, string>()
     const shiftClipById = new Map<string, any>()
     for (const [responseId, clips] of preClipsByResponseId) {
@@ -206,12 +207,26 @@ async function buildZip({ params }: RouteContext, { dateFilter, surveyorIdFilter
       new Set([
         ...(recordings || []).map((r: any) => r.surveyor_id).filter(Boolean),
         ...standaloneShiftRecs.map((r: any) => r.surveyor_id).filter(Boolean),
+        ...(Array.from(resolvedSurveyorIdByResponseId.values()).filter(Boolean) as string[]),
       ])
     )
     const { data: surveyors } = await selectInChunks(surveyorIds as string[], (chunk) =>
-      admin.from("surveyors").select("id, name").in("id", chunk)
+      admin.from("surveyors").select("id, name, short_id").in("id", chunk)
     )
     const surveyorNameById = new Map<string, string>((surveyors || []).map((s: any) => [s.id, s.name || "Sin nombre"]))
+    const surveyorShortIdById = new Map<string, number | null>((surveyors || []).map((s: any) => [s.id, typeof s.short_id === "number" ? s.short_id : null]))
+    // ID de la encuesta (pedido 10/12/2026): el de 16 dígitos del Excel
+    // "Base de datos" — mismo cálculo que el repositorio de audios.
+    const codeOfResponse = (responseId: string): string | null => {
+      const r = responseById.get(responseId)
+      if (!r) return null
+      const sid = resolvedSurveyorIdByResponseId.get(responseId)
+      return responseShortCode({
+        surveyorShortId: sid ? surveyorShortIdById.get(sid) ?? null : null,
+        startedAt: r.started_at ?? null,
+        endedAt: r.completed_at || r.created_at || null,
+      })
+    }
 
     const surveyName = survey.title || "Sin título"
     const surveyCode: string | null = (survey as any).code ?? null
@@ -234,7 +249,7 @@ async function buildZip({ params }: RouteContext, { dateFilter, surveyorIdFilter
     const buildBaseName = (surveyorName: string, dateStr: string, outcome: string | null, responseId: string) => {
       const parts = [sanitize(surveyorName), dateStr]
       if (surveyCode) parts.push(sanitize(surveyCode))
-      parts.push(outcome ? (OUTCOME_LABEL[outcome] || outcome) : "Sin-estado", shortId(responseId))
+      parts.push(outcome ? (OUTCOME_LABEL[outcome] || outcome) : "Sin-estado", codeOfResponse(responseId) || shortId(responseId))
       return parts.join(" - ")
     }
 
@@ -277,14 +292,42 @@ async function buildZip({ params }: RouteContext, { dateFilter, surveyorIdFilter
       }
     }
 
-    const archive = new ZipArchive({ zlib: { level: 6 } })
+    // Ítem 10/12/2026 ("descargar todo no trae los audios DURANTE de las
+    // efectivas"): localmente el ZIP completo del día (666 archivos, 221 MB)
+    // sí los trae, así que en el servidor fallaban descargas grandes y se
+    // saltaban sin avisar. Ahora: 1) sin compresión (store) — m4a/webm ya
+    // vienen comprimidos, recomprimir solo gastaba CPU y tiempo; 2) un
+    // archivo a la vez, esperando a que el ZIP lo escriba antes de bajar el
+    // siguiente (antes se acumulaba todo en memoria); 3) hasta 3 intentos por
+    // archivo; 4) si aun así alguno falla, queda listado en
+    // "_REPORTE_DESCARGA.txt" dentro del ZIP — nunca se pierde en silencio.
+    const archive = new ZipArchive({ store: true })
     archive.on("warning", (err: Error) => console.warn("[audios/zip] warning:", err))
     archive.on("error", (err: Error) => console.error("[audios/zip] error:", err))
 
-    // Descarga + agrega cada grabación al archive de forma secuencial (no
-    // Promise.all) para no tener N descargas de audio completas en memoria
-    // a la vez. Un id marcado en el árbol = un archivo en el ZIP, sin
-    // fusionar nada server-side (ver comentario de cabecera, 26/11/2026).
+    const downloadWithRetry = async (path: string): Promise<Buffer | null> => {
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          const { data: fileBlob, error } = await admin.storage.from("response-media").download(path)
+          if (!error && fileBlob) return Buffer.from(await fileBlob.arrayBuffer())
+          console.error(`[audios/zip] intento ${attempt} falló`, path, error)
+        } catch (err) {
+          console.error(`[audios/zip] intento ${attempt} falló`, path, err)
+        }
+        await new Promise((r) => setTimeout(r, 500 * attempt))
+      }
+      return null
+    }
+    // Agrega una entrada y espera a que el ZIP la procese (backpressure).
+    const appendAndWait = (data: Buffer | string, name: string) =>
+      new Promise<void>((resolve) => {
+        // Van de a una, así que la siguiente entrada procesada es esta.
+        archive.once("entry", () => resolve())
+        archive.append(data, { name })
+      })
+    const failed: string[] = []
+    let added = 0
+
     ;(async () => {
       for (const rec of recordings as any[]) {
         try {
@@ -293,23 +336,20 @@ async function buildZip({ params }: RouteContext, { dateFilter, surveyorIdFilter
           const response = responseById.get(rec.response_id)
           const dateStr = bogotaDayKey(rec.started_at || response?.created_at || new Date().toISOString())
           const folderBase = `${rootFolder}/${dateStr}/${surveyorName}`
-
-          const { data: fileBlob, error: downloadError } = await admin.storage
-            .from("response-media")
-            .download(rec.storage_path)
-          if (downloadError || !fileBlob) {
-            console.error("[audios/zip] no se pudo descargar", rec.storage_path, downloadError)
-            continue
-          }
-          const buffer = Buffer.from(await fileBlob.arrayBuffer())
           const ext = rec.storage_path.split(".").pop() || "webm"
-          const mp3 = wantsMp3 ? await convertToMp3(buffer, ext) : null
           const baseName = buildBaseName(surveyorNameById.get(rec.surveyor_id) || "Sin asignar", dateStr, response?.outcome ?? null, rec.response_id)
           const partNum = partNumberByRecordingId.get(rec.id) ?? 1
-          const fileName = `${baseName} - PARTE ${partNum}.${mp3 ? "mp3" : ext}`
-          archive.append(mp3 || buffer, { name: `${folderBase}/${fileName}` })
+          const buffer = await downloadWithRetry(rec.storage_path)
+          if (!buffer) {
+            failed.push(`${baseName} - PARTE ${partNum} (no se pudo descargar)`)
+            continue
+          }
+          const mp3 = wantsMp3 ? await convertToMp3(buffer, ext) : null
+          await appendAndWait(mp3 || buffer, `${folderBase}/${baseName} - PARTE ${partNum}.${mp3 ? "mp3" : ext}`)
+          added++
         } catch (err) {
           console.error("[audios/zip] error procesando grabación", rec.id, err)
+          failed.push(`grabación ${rec.id} (error: ${String((err as any)?.message || err)})`)
         }
       }
 
@@ -327,17 +367,7 @@ async function buildZip({ params }: RouteContext, { dateFilter, surveyorIdFilter
           const surveyorName = sanitize(surveyorNameById.get(rec.surveyor_id) || "Sin asignar")
           const dateStr = bogotaDayKey(rec.started_at || response?.created_at || new Date().toISOString())
           const folderBase = `${rootFolder}/${dateStr}/${surveyorName}`
-
-          const { data: fileBlob, error: downloadError } = await admin.storage
-            .from("response-media")
-            .download(rec.storage_path)
-          if (downloadError || !fileBlob) {
-            console.error("[audios/zip] no se pudo descargar", rec.storage_path, downloadError)
-            continue
-          }
-          const buffer = Buffer.from(await fileBlob.arrayBuffer())
           const ext = rec.storage_path.split(".").pop() || "webm"
-          const mp3 = wantsMp3 ? await convertToMp3(buffer, ext) : null
           const baseName = buildBaseName(
             surveyorNameById.get(rec.surveyor_id) || "Sin asignar",
             dateStr,
@@ -345,13 +375,32 @@ async function buildZip({ params }: RouteContext, { dateFilter, surveyorIdFilter
             responseId || rec.id
           )
           const antesNum = antesNumberByClipId.get(rec.id) ?? 1
-          const fileName = `${baseName} - ANTES ${antesNum}.${mp3 ? "mp3" : ext}`
-          archive.append(mp3 || buffer, { name: `${folderBase}/${fileName}` })
+          const buffer = await downloadWithRetry(rec.storage_path)
+          if (!buffer) {
+            failed.push(`${baseName} - ANTES ${antesNum} (no se pudo descargar)`)
+            continue
+          }
+          const mp3 = wantsMp3 ? await convertToMp3(buffer, ext) : null
+          await appendAndWait(mp3 || buffer, `${folderBase}/${baseName} - ANTES ${antesNum}.${mp3 ? "mp3" : ext}`)
+          added++
         } catch (err) {
           console.error("[audios/zip] error procesando clip suelto", rec.id, err)
+          failed.push(`clip ${rec.id} (error: ${String((err as any)?.message || err)})`)
         }
       }
 
+      if (failed.length > 0) {
+        await appendAndWait(
+          [
+            `Se incluyeron ${added} audio(s). No se pudieron incluir ${failed.length}:`,
+            "",
+            ...failed,
+            "",
+            "Vuelve a descargar esos audios; si el problema sigue, avisa a soporte.",
+          ].join("\n"),
+          `${rootFolder}/_REPORTE_DESCARGA.txt`
+        )
+      }
       archive.finalize()
     })()
 

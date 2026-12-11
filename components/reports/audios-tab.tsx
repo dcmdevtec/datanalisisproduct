@@ -57,6 +57,8 @@ interface Recording {
   // el antes y el después"): respuesta/intento al que pertenece el fragmento
   // y su orden dentro de él ("ANTES 1", "PARTE 1"...), para agrupar.
   responseId?: string | null
+  // ID de la encuesta (10/12/2026): el de 16 dígitos del Excel "Base de datos".
+  responseCode?: string | null
   partLabel?: string
   incidenceType?: string | null
 }
@@ -65,6 +67,7 @@ interface Recording {
 interface Attempt {
   key: string
   responseId: string | null
+  responseCode: string | null
   outcome: Recording["outcome"]
   incidenceType: string | null
   clips: Recording[]
@@ -254,6 +257,7 @@ export function AudiosTab({ surveyId, dateFrom, dateTo, tipo, initialSurveyorId,
       const attempt: Attempt = {
         key,
         responseId: first.responseId ?? null,
+        responseCode: clips.find((c) => c.responseCode)?.responseCode ?? null,
         outcome: first.outcome,
         incidenceType: first.incidenceType ?? null,
         clips,
@@ -459,8 +463,8 @@ export function AudiosTab({ surveyId, dateFrom, dateTo, tipo, initialSurveyorId,
                                         {attempt.totalSecs > 0 ? ` · ${formatDuration(attempt.totalSecs)} en total` : ""}
                                       </span>
                                       {attempt.responseId && (
-                                        <span className="ml-auto font-mono text-[10px] text-muted-foreground" title={attempt.responseId}>
-                                          #{attempt.responseId.split("-")[0]}
+                                        <span className="ml-auto font-mono text-[11px] text-muted-foreground select-all" title={`ID de la encuesta (${attempt.responseId})`}>
+                                          {attempt.responseCode || `#${attempt.responseId.split("-")[0]}`}
                                         </span>
                                       )}
                                     </div>

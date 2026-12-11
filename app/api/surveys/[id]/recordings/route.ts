@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
+import { responseShortCode } from "@/lib/survey-database-export"
 import { createAdminSupabase } from "@/lib/supabase-server"
 import { requireRole } from "@/lib/api-auth"
 import { bogotaDayKey } from "@/lib/bogota-time"
@@ -72,7 +73,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
 
     const { data: responses, error: responsesError } = await admin
       .from("responses")
-      .select("id, outcome, incidence_type, completed_at, created_at, response_mode, assignment_id, respondent_id, metadata")
+      .select("id, outcome, incidence_type, started_at, completed_at, created_at, response_mode, assignment_id, respondent_id, metadata")
       .eq("survey_id", surveyId)
 
     if (responsesError) {
@@ -159,7 +160,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       ])
     )
     const { data: surveyors } = await selectInChunks(surveyorIds, (chunk) =>
-      admin.from("surveyors").select("id, name, email, supervisor_id").in("id", chunk)
+      admin.from("surveyors").select("id, name, email, supervisor_id, short_id").in("id", chunk)
     )
     const surveyorById = new Map<string, any>((surveyors || []).map((s: any) => [s.id, s]))
 
@@ -197,6 +198,20 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       group.forEach((rec, i) => partNumberByRecordingId.set(rec.id, i + 1))
     }
 
+    // ID de 16 dígitos por respuesta, con el encuestador de la respuesta
+    // (mismo criterio que el Excel: asignación -> metadata -> respondent_id).
+    const codeOfResponse = (responseId: string): string | null => {
+      const r = responseById.get(responseId)
+      const sid = resolvedSurveyorIdByResponseId.get(responseId)
+      const sv = sid ? surveyorById.get(sid) : null
+      if (!r) return null
+      return responseShortCode({
+        surveyorShortId: typeof sv?.short_id === "number" ? sv.short_id : null,
+        startedAt: r.started_at ?? null,
+        endedAt: r.completed_at || r.created_at || null,
+      })
+    }
+
     const buildItem = async (
       rec: any,
       opts: { segment: "survey" | "shift"; surveyorIdOverride?: string | null; partLabel: string }
@@ -221,7 +236,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       const outcomeLabel = response?.outcome ? (OUTCOME_LABEL[response.outcome] || response.outcome) : "Sin-estado"
       const fileNameParts = [surveyorLabel, dateLabel]
       if (surveyCode) fileNameParts.push(sanitizeFilenamePart(surveyCode))
-      fileNameParts.push(outcomeLabel, rec.response_id ? shortId(rec.response_id) : "sin-respuesta", opts.partLabel)
+      const responseCode = rec.response_id ? codeOfResponse(rec.response_id) : null
+      fileNameParts.push(outcomeLabel, rec.response_id ? responseCode || shortId(rec.response_id) : "sin-respuesta", opts.partLabel)
       const supervisorId: string | null = surveyor?.supervisor_id ?? null
       return {
         id: rec.id,
@@ -256,6 +272,9 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         // agrupa los fragmentos por intento y muestra su orden (ANTES 1,
         // ANTES 2, PARTE 1...), igual que en el nombre del archivo.
         responseId: rec.response_id ?? null,
+        // ID de la encuesta (pedido 10/12/2026): el de 16 dígitos del Excel
+        // "Base de datos" (encuestador + fecha/hora de Colombia).
+        responseCode,
         partLabel: opts.partLabel,
       }
     }
