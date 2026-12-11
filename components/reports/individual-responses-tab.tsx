@@ -191,10 +191,13 @@ interface IndividualResponsesTabProps {
   // pasar por esta pestaña sin haber pedido abrir nada.
   openResponseId?: string | null
   onOpenResponseHandled?: () => void
+  // Ítem 10/12/2026: "Con ubicación" lleva al mapa de Geográfico de la
+  // plataforma (no a Google Maps). Si no se pasa, queda el enlace externo.
+  onViewOnMap?: (point: { lat: number; lng: number; label: string }) => void
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-export function IndividualResponsesTab({ filterParams, openResponseId, onOpenResponseHandled }: IndividualResponsesTabProps) {
+export function IndividualResponsesTab({ filterParams, openResponseId, onOpenResponseHandled, onViewOnMap }: IndividualResponsesTabProps) {
   // ── List state ──────────────────────────────────────────────────────────────
   const [items,   setItems]   = useState<ListItem[]>([])
   const [total,   setTotal]   = useState(0)
@@ -947,6 +950,19 @@ export function IndividualResponsesTab({ filterParams, openResponseId, onOpenRes
                       const lat = Number(detail.location?.lat ?? detail.location?.latitude)
                       const lng = Number(detail.location?.lng ?? detail.location?.longitude)
                       if (!detail.location || !Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) return null
+                      const label = `${detail.code || "Encuesta"}${detail.respondentName ? ` · ${detail.respondentName}` : ""}`
+                      if (onViewOnMap) {
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => { setSelectedId(null); setDetail(null); onViewOnMap({ lat, lng, label }) }}
+                            title={`${lat.toFixed(5)}, ${lng.toFixed(5)} — ver en el mapa de Geográfico`}
+                            className="flex items-center gap-1 text-blue-600 hover:underline"
+                          >
+                            <MapPin className="h-3 w-3" /> Con ubicación
+                          </button>
+                        )
+                      }
                       return (
                         <a
                           href={`https://www.google.com/maps?q=${lat},${lng}`}
@@ -1333,15 +1349,30 @@ export function IndividualResponsesTab({ filterParams, openResponseId, onOpenRes
                                     </div>
                                   ))}
                                 </div>
+                                {onViewOnMap ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const lat = Number(q.rawAnswer.lat), lng = Number(q.rawAnswer.lng)
+                                      setSelectedId(null); setDetail(null)
+                                      onViewOnMap({ lat, lng, label: `${detail.code || "Encuesta"} · respuesta "${q.text}"`.slice(0, 120) })
+                                    }}
+                                    className="inline-flex items-center gap-1 text-[11px] text-blue-600 hover:underline"
+                                  >
+                                    <MapPin className="h-3 w-3" />
+                                    {Number(q.rawAnswer.lat).toFixed(5)}, {Number(q.rawAnswer.lng).toFixed(5)} — Ver en mapa
+                                  </button>
+                                ) : (
                                 <a
-                                  href={`https://www.google.com/maps?q=${q.rawAnswer.lat},${q.rawAnswer.lng}`}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex items-center gap-1 text-[11px] text-blue-600 hover:underline"
-                                >
-                                  <MapPin className="h-3 w-3" />
-                                  {Number(q.rawAnswer.lat).toFixed(5)}, {Number(q.rawAnswer.lng).toFixed(5)} — Ver en mapa
-                                </a>
+                                    href={`https://www.google.com/maps?q=${q.rawAnswer.lat},${q.rawAnswer.lng}`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-1 text-[11px] text-blue-600 hover:underline"
+                                  >
+                                    <MapPin className="h-3 w-3" />
+                                    {Number(q.rawAnswer.lat).toFixed(5)}, {Number(q.rawAnswer.lng).toFixed(5)} — Ver en mapa
+                                  </a>
+                                )}
                               </div>
                             ) : q.type === "matrix" && q.matrixRows?.length && q.matrixCols?.length && q.rawAnswer && typeof q.rawAnswer === "object" ? (
                               <div className="overflow-x-auto rounded-lg border">

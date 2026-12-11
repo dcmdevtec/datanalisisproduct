@@ -101,6 +101,11 @@ interface ReportsGeoMapProps {
   // mismo modal de detalle que esa pestaña, en vez de dibujar la ruta GPS
   // (que ya tiene su propio control "Ver ruta" en el panel del mapa).
   onViewResponse?: (responseId: string) => void
+  // Ítem 10/12/2026 ("Con ubicación debe llevarte al punto en el mapa", y no
+  // fuera de la aplicación): al llegar desde el detalle de una respuesta, el
+  // mapa se centra en este punto y lo resalta. `key` cambia en cada pedido
+  // para poder volver a enfocar el mismo punto.
+  focusPoint?: { lat: number; lng: number; label?: string; key: number } | null
   // Ítem 15/09/2026: "el PDF del mapa a veces sale en blanco" — app/reports/
   // page.tsx capturaba la copia oculta de exportación tras una espera FIJA
   // (2.5s), sin ninguna garantía real de que los tiles (con crossOrigin,
@@ -255,12 +260,30 @@ export default function ReportsGeoMap({
   onFilterStateChange,
   onViewResponse,
   onReady,
+  focusPoint,
 }: ReportsGeoMapProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   // Ítem 15/09/2026: canvas de overlay dibujado a mano (ver drawOverlayCanvas
   // más abajo) — solo se usa/monta cuando crossOriginTiles=true.
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null)
   const mapRef = useRef<any>(null)
+  // Punto a enfocar (ver prop focusPoint) y su capa de resaltado.
+  const focusPointRef = useRef(focusPoint ?? null)
+  focusPointRef.current = focusPoint ?? null
+  const focusLayerRef = useRef<any>(null)
+  const applyFocus = (L: any, map: any, fp: { lat: number; lng: number; label?: string }) => {
+    if (focusLayerRef.current) {
+      try { map.removeLayer(focusLayerRef.current) } catch { }
+    }
+    const ring = L.circleMarker([fp.lat, fp.lng], { radius: 18, color: "#0f766e", weight: 3, fillColor: "#18b0a4", fillOpacity: 0.15 })
+    const dot = L.circleMarker([fp.lat, fp.lng], { radius: 7, color: "#ffffff", weight: 2, fillColor: "#0f766e", fillOpacity: 1 })
+    const group = L.featureGroup([ring, dot]).addTo(map)
+    dot.bindPopup(`<div style="font-family:system-ui,sans-serif;font-size:12px"><strong>📍 ${fp.label || "Ubicación de la encuesta"}</strong><div style="color:#888;font-size:11px;margin-top:2px">${fp.lat.toFixed(5)}, ${fp.lng.toFixed(5)}</div></div>`)
+    focusLayerRef.current = group
+    map.setView([fp.lat, fp.lng], 17, { animate: false })
+    try { dot.openPopup() } catch { }
+    drawOverlayCanvas()
+  }
   const layersRef = useRef<any[]>([])
   // Ruta GPS aproximada de un punto individual (ver botón "Ver ruta" en su
   // popup) — se dibuja aparte de layersRef para poder limpiarla sola sin
@@ -588,6 +611,10 @@ export default function ReportsGeoMap({
         // que el encuadre final ya está fijado, con un timeout más generoso
         // (10s — cada tile pasa por nuestro proxy, que hace su propio
         // pedido a OpenStreetMap, así que toma más que un tile directo).
+        // Enfoque pedido desde "Con ubicación" (detalle de una respuesta):
+        // se aplica al final para que sea la palabra final sobre el encuadre.
+        if (focusPointRef.current) applyFocus(L, map, focusPointRef.current)
+
         await waitForTilesIdle(tileLayer)
         drawOverlayCanvas()
         onReady?.()
@@ -703,6 +730,15 @@ export default function ReportsGeoMap({
     } catch { }
     drawOverlayCanvas()
   }, [cityPresetIdx])
+
+  // Nuevo pedido de enfoque con el mapa ya creado (ver focusPoint).
+  useEffect(() => {
+    if (!focusPoint || !mapRef.current) return
+    import("leaflet").then((mod) => {
+      if (mapRef.current) applyFocus(mod.default, mapRef.current, focusPoint)
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusPoint?.key])
 
   // Permite cerrar pantalla completa con la tecla Escape
   useEffect(() => {

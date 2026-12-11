@@ -133,6 +133,14 @@ function ReportsPageContent() {
     setActiveTab("individual")
   }, [])
 
+  // Ítem 10/12/2026: "Con ubicación" del detalle de una respuesta lleva al
+  // mapa de Geográfico (no a Google Maps), centrado en ese punto.
+  const [mapFocusPoint, setMapFocusPoint] = useState<{ lat: number; lng: number; label?: string; key: number } | null>(null)
+  const handleViewOnMap = useCallback((point: { lat: number; lng: number; label: string }) => {
+    setMapFocusPoint({ ...point, key: Date.now() })
+    setActiveTab("geographic")
+  }, [])
+
   // Filtro avanzado (slide 21): "filtrar las gráficas según lo que contestaron
   // en una pregunta en particular". Se aplica a todo el reporte vía filterParams.
   const [advancedFilterQuestionId, setAdvancedFilterQuestionId] = useState<string>("")
@@ -907,6 +915,7 @@ function ReportsPageContent() {
               filterParams={filterParams}
               openResponseId={mapOpenResponseId}
               onOpenResponseHandled={() => setMapOpenResponseId(null)}
+              onViewOnMap={handleViewOnMap}
             />
           </TabsContent>
 
@@ -1128,6 +1137,7 @@ function ReportsPageContent() {
                       hasSurveySelected={selectedSurvey !== "all"}
                       onFilterStateChange={setGeoExportFilterState}
                       onViewResponse={handleViewResponseFromMap}
+                      focusPoint={mapFocusPoint}
                     />
                   </CardContent>
                 </Card>
