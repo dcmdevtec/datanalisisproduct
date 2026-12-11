@@ -28,6 +28,9 @@ import { useToast } from "@/components/ui/use-toast"
 
 interface ListItem {
   id: string
+  // ID de la encuesta (encuestador + fecha/hora de Colombia), el mismo del
+  // Excel "Base de datos". null si el encuestador no se pudo resolver.
+  code?: string | null
   surveyId: string
   surveyTitle: string
   surveyorName: string | null
@@ -84,6 +87,7 @@ function getOptionLabel(opt: any): string {
 
 interface DetailResponse {
   id: string
+  code?: string | null
   surveyTitle: string
   surveyorName: string | null
   surveyorEmail: string | null
@@ -113,7 +117,7 @@ interface DetailResponse {
 // debe tener un ID") — antes el id de la respuesta solo se veía como
 // fallback en el modal de detalle cuando no había nombre de encuestado, acá
 // se muestra siempre, para toda fila.
-const ROW_GRID = "90px 180px 170px 110px 90px 90px 130px 150px 110px"
+const ROW_GRID = "140px 180px 170px 110px 90px 90px 130px 150px 110px"
 const ROW_MIN_WIDTH = "1120px"
 
 type SortKey = "id" | "surveyorName" | "respondentName" | "createdAt" | "durationSecs"
@@ -464,6 +468,7 @@ export function IndividualResponsesTab({ filterParams, openResponseId, onOpenRes
       || item.respondentName?.toLowerCase().includes(search)
       || item.surveyorName?.toLowerCase().includes(search)
       || item.surveyTitle.toLowerCase().includes(search)
+      || (item.code ?? "").includes(search)
     return matchSurveyor && matchSearch
   }).sort((a, b) => {
     let av: string | number = a[sortKey] ?? ""
@@ -628,8 +633,8 @@ export function IndividualResponsesTab({ filterParams, openResponseId, onOpenRes
                       style={{ gridTemplateColumns: ROW_GRID }}
                     >
                       {/* ID — acta 07/09/2026, ítem #23: cada respuesta debe tener un ID visible */}
-                      <div className="text-xs font-mono text-muted-foreground truncate pr-2" title={item.id}>
-                        #{item.id.slice(0, 8)}
+                      <div className="text-xs font-mono text-muted-foreground truncate pr-2" title={item.code || item.id}>
+                        {item.code || `#${item.id.slice(0, 8)}`}
                       </div>
 
                       {/* Encuestador */}
@@ -766,7 +771,7 @@ export function IndividualResponsesTab({ filterParams, openResponseId, onOpenRes
                     <div className="flex items-center gap-2 flex-wrap">
                       <h2 className="text-base font-bold leading-tight truncate">
                         {detail.respondentName || (
-                          <span className="font-mono text-muted-foreground text-sm">#{detail.id.slice(0, 8)}</span>
+                          <span className="font-mono text-muted-foreground text-sm">{detail.code || `#${detail.id.slice(0, 8)}`}</span>
                         )}
                       </h2>
                       <Badge variant="outline" className={`${(outcomeBadge[detail.outcome] ?? outcomeBadge.abandonada).className} text-[10px] py-0`}>
@@ -776,6 +781,13 @@ export function IndividualResponsesTab({ filterParams, openResponseId, onOpenRes
                         <span className="text-[10px] text-muted-foreground">{detail.incidenceType}</span>
                       )}
                     </div>
+                    {/* ID de la encuesta (pedido 10/12/2026): el de 16 dígitos
+                        del Excel "Base de datos". */}
+                    {detail.respondentName && (
+                      <div className="text-[11px] text-muted-foreground mt-0.5">
+                        ID: <span className="font-mono text-foreground select-all">{detail.code || `#${detail.id.slice(0, 8)}`}</span>
+                      </div>
+                    )}
                     {detail.respondentContact && (
                       <div className="flex flex-wrap gap-x-3 gap-y-0 text-[11px] text-muted-foreground mt-0.5">
                         {detail.respondentContact.documentType && detail.respondentContact.documentNumber && (

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
+import { responseShortCode } from "@/lib/survey-database-export"
 import { createServerSupabase, createAdminSupabase } from "@/lib/supabase-server"
 import { requireRole } from "@/lib/api-auth"
 import { resolveOutcome } from "@/lib/report-outcome"
@@ -125,6 +126,19 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         surveyorEmail = (resolved as any).email ?? null
       }
     }
+
+    // ID de la encuesta (pedido 10/12/2026): el mismo del Excel "Base de
+    // datos" — ID corto del encuestador + fecha/hora de Colombia.
+    let surveyorShortId: number | null = null
+    if (surveyorId) {
+      const { data: sv } = await (admin as any).from("surveyors").select("short_id").eq("id", surveyorId).maybeSingle()
+      surveyorShortId = typeof sv?.short_id === "number" ? sv.short_id : null
+    }
+    const code = responseShortCode({
+      surveyorShortId,
+      startedAt: r.started_at ?? null,
+      endedAt: r.completed_at || r.created_at || null,
+    })
 
     const { data: answers } = await admin
       .from("answers")
@@ -481,6 +495,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
 
     return NextResponse.json({
       id: r.id,
+      code,
       surveyId: r.survey_id,
       surveyTitle: r.surveys?.title ?? "Sin título",
       surveyDescription: r.surveys?.description ?? null,

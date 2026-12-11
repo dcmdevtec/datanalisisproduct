@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
+import { responseShortCode } from "@/lib/survey-database-export"
 import { createServerSupabase, createAdminSupabase } from "@/lib/supabase-server"
 import { requireRole } from "@/lib/api-auth"
 import { resolveOutcome } from "@/lib/report-outcome"
@@ -13,6 +14,8 @@ import { reverseGeocodeBatch } from "@/lib/geocode"
 // SEGURIDAD (auditoría 2026-07-29): verificaba sesión pero no rol —
 // exponía nombre/documento/respuestas individuales de respondentes a
 // cualquier usuario autenticado, incl. encuestadores.
+type SurveyorInfo = { name: string | null; email: string | null; shortId?: number | null }
+
 export async function GET(request: NextRequest) {
   try {
     // SEGURIDAD (ítem "Asignación de personal", acta 05/10/2026): faltaba
@@ -241,17 +244,18 @@ export async function GET(request: NextRequest) {
     // aparecieran como "Sin asignar" en Reportes.
     // ── Lookup 1: encuestadores por assignment_id (portal web, SSZ) ────────────
     const assignmentIds = [...new Set(rawData.map((r: any) => r.assignment_id).filter(Boolean))]
-    const surveyorInfoByAssignmentId: Record<string, { name: string | null; email: string | null }> = {}
+    const surveyorInfoByAssignmentId: Record<string, SurveyorInfo> = {}
     if (assignmentIds.length > 0) {
       // survey_surveyor_zones (flujo real del portal encuestador)
       const { data: sszRows } = await (admin as any)
         .from("survey_surveyor_zones")
-        .select("id, surveyor_id, surveyors(id, name, email)")
+        .select("id, surveyor_id, surveyors(id, name, email, short_id)")
         .in("id", assignmentIds)
       for (const a of (sszRows as any[]) || []) {
         surveyorInfoByAssignmentId[a.id] = {
           name: a.surveyors?.name ?? null,
           email: a.surveyors?.email ?? null,
+          shortId: a.surveyors?.short_id ?? null,
         }
       }
       // Fallback: assignments legacy
@@ -274,7 +278,7 @@ export async function GET(request: NextRequest) {
     // La APK guarda el auth user id en responses.metadata->>'surveyor_id'.
     // Cuando assignment_id es null Y metadata tiene surveyor_id, lo usamos para
     // resolver el nombre del encuestador directo de la tabla surveyors.
-    const surveyorInfoBySurveyorId: Record<string, { name: string | null; email: string | null }> = {}
+    const surveyorInfoBySurveyorId: Record<string, SurveyorInfo> = {}
     const metaSurveyorIds = [
       ...new Set(
         rawData
@@ -285,10 +289,10 @@ export async function GET(request: NextRequest) {
     if (metaSurveyorIds.length > 0) {
       const { data: surveyorRows } = await (admin as any)
         .from("surveyors")
-        .select("id, name, email")
+        .select("id, name, email, short_id")
         .in("id", metaSurveyorIds)
       for (const s of (surveyorRows as any[]) || []) {
-        surveyorInfoBySurveyorId[s.id] = { name: s.name ?? null, email: s.email ?? null }
+        surveyorInfoBySurveyorId[s.id] = { name: s.name ?? null, email: s.email ?? null, shortId: s.short_id ?? null }
       }
     }
 
@@ -296,7 +300,7 @@ export async function GET(request: NextRequest) {
     // assignment ni metadata.surveyor_id — ej. app/surveys/[id]/collect). Se
     // resuelve igual que resolveCurrentSurveyor(): 1) surveyors.user_id =
     // respondent_id, 2) fallback surveyors.id = respondent_id.
-    const surveyorInfoByRespondentId: Record<string, { name: string | null; email: string | null }> = {}
+    const surveyorInfoByRespondentId: Record<string, SurveyorInfo> = {}
     const respondentIdsNeedingSurveyor = [
       ...new Set(
         rawData
@@ -307,21 +311,21 @@ export async function GET(request: NextRequest) {
     if (respondentIdsNeedingSurveyor.length > 0) {
       const { data: byUserId } = await (admin as any)
         .from("surveyors")
-        .select("id, user_id, name, email")
+        .select("id, user_id, name, email, short_id")
         .in("user_id", respondentIdsNeedingSurveyor)
       const resolvedIds = new Set<string>()
       for (const s of (byUserId as any[]) || []) {
-        surveyorInfoByRespondentId[s.user_id] = { name: s.name ?? null, email: s.email ?? null }
+        surveyorInfoByRespondentId[s.user_id] = { name: s.name ?? null, email: s.email ?? null, shortId: s.short_id ?? null }
         resolvedIds.add(s.user_id)
       }
       const remaining = respondentIdsNeedingSurveyor.filter((id) => !resolvedIds.has(id))
       if (remaining.length > 0) {
         const { data: byLegacyId } = await (admin as any)
           .from("surveyors")
-          .select("id, name, email")
+          .select("id, name, email, short_id")
           .in("id", remaining)
         for (const s of (byLegacyId as any[]) || []) {
-          surveyorInfoByRespondentId[s.id] = { name: s.name ?? null, email: s.email ?? null }
+          surveyorInfoByRespondentId[s.id] = { name: s.name ?? null, email: s.email ?? null, shortId: s.short_id ?? null }
         }
       }
     }
@@ -412,9 +416,9 @@ export async function GET(request: NextRequest) {
 
 function mapListItem(
   r: any,
-  surveyorInfoByAssignmentId: Record<string, { name: string | null; email: string | null }> = {},
-  surveyorInfoBySurveyorId:  Record<string, { name: string | null; email: string | null }> = {},
-  surveyorInfoByRespondentId: Record<string, { name: string | null; email: string | null }> = {},
+  surveyorInfoByAssignmentId: Record<string, SurveyorInfo> = {},
+  surveyorInfoBySurveyorId:  Record<string, SurveyorInfo> = {},
+  surveyorInfoByRespondentId: Record<string, SurveyorInfo> = {},
   locationInfo?: { ciudad: string | null; barrio: string | null },
   respondentNameFromContactInfo?: string
 ) {
@@ -427,7 +431,7 @@ function mapListItem(
 
   // Encuestador: 1) asignación de zona (portal web), 2) metadata.surveyor_id
   // (APK), 3) respondent_id (web autenticada sin asignación, ej. .../collect)
-  let surveyorInfo: { name: string | null; email: string | null } | null = null
+  let surveyorInfo: SurveyorInfo | null = null
   if (r.assignment_id) {
     surveyorInfo = surveyorInfoByAssignmentId[r.assignment_id] ?? null
   }
@@ -450,6 +454,13 @@ function mapListItem(
 
   return {
     id: r.id,
+    // ID de la encuesta definido el 05/12/2026 (encuestador + fecha/hora
+    // de Colombia, ej. 0120261203224415) — el mismo del Excel "Base de datos".
+    code: responseShortCode({
+      surveyorShortId: surveyorInfo?.shortId ?? null,
+      startedAt: r.started_at ?? null,
+      endedAt: r.completed_at || r.created_at || null,
+    }),
     surveyId: r.survey_id,
     surveyTitle: r.surveys?.title ?? "Sin título",
     surveyorName:  surveyorInfo?.name  ?? null,
