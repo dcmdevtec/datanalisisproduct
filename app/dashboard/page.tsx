@@ -45,6 +45,9 @@ function DashboardContent() {
   const [selectedSupervisor, setSelectedSupervisor] = useState<string>("all")
   const [selectedCoordinator, setSelectedCoordinator] = useState<string>("all")
   const [selectedTipo, setSelectedTipo] = useState<string>("all")
+  // Estado de la encuesta (10/12/2026): Prueba / Activa, igual que Reportes
+  // — mismo default ("activa": solo datos reales) para que ambos cuadren.
+  const [selectedResponseMode, setSelectedResponseMode] = useState<string>("activa")
   const [dateFrom, setDateFrom] = useState<string>("")
   const [dateTo, setDateTo] = useState<string>("")
 
@@ -82,6 +85,26 @@ function DashboardContent() {
     return true
   }) ?? []
 
+  const hasActiveFilters =
+    (!scopedSurveyId && (selectedCompany !== "all" || selectedProject !== "all" || selectedSurvey !== "all")) ||
+    selectedSurveyor !== "all" || selectedSupervisor !== "all" || selectedCoordinator !== "all" ||
+    selectedTipo !== "all" || selectedResponseMode !== "activa" || !!dateFrom || !!dateTo
+  const clearFilters = () => {
+    // Si se entró a una encuesta puntual (?survey=), esa encuesta se queda.
+    if (!scopedSurveyId) {
+      setSelectedCompany("all")
+      setSelectedProject("all")
+      setSelectedSurvey("all")
+    }
+    setSelectedSurveyor("all")
+    setSelectedSupervisor("all")
+    setSelectedCoordinator("all")
+    setSelectedTipo("all")
+    setSelectedResponseMode("activa")
+    setDateFrom("")
+    setDateTo("")
+  }
+
   const filterParams = useMemo(() => {
     const params = new URLSearchParams({
       company: selectedCompany,
@@ -91,11 +114,12 @@ function DashboardContent() {
       supervisor: selectedSupervisor,
       coordinator: selectedCoordinator,
       tipo: selectedTipo,
+      responseMode: selectedResponseMode,
     })
     if (dateFrom) params.set("dateFrom", dateFrom)
     if (dateTo) params.set("dateTo", dateTo)
     return params
-  }, [selectedCompany, selectedProject, selectedSurvey, selectedSurveyor, selectedSupervisor, selectedCoordinator, selectedTipo, dateFrom, dateTo])
+  }, [selectedCompany, selectedProject, selectedSurvey, selectedSurveyor, selectedSupervisor, selectedCoordinator, selectedTipo, selectedResponseMode, dateFrom, dateTo])
 
   const fetchData = useCallback(async () => {
     if (!user) return
@@ -268,6 +292,20 @@ function DashboardContent() {
                   <SelectItem value="efectiva">Efectiva</SelectItem>
                   <SelectItem value="incidencia">Incidencia</SelectItem>
                   <SelectItem value="abandonada">Abandonada</SelectItem>
+                  <SelectItem value="descalificado">Descalificada</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label className="text-xs text-muted-foreground">Estado de la encuesta</Label>
+              <Select value={selectedResponseMode} onValueChange={setSelectedResponseMode}>
+                <SelectTrigger className="w-full sm:w-[160px]">
+                  <SelectValue placeholder="Estado" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Todas</SelectItem>
+                  <SelectItem value="prueba">Prueba</SelectItem>
+                  <SelectItem value="activa">Activa</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -279,15 +317,19 @@ function DashboardContent() {
               <Label className="text-xs text-muted-foreground">Hasta</Label>
               <Input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="w-full sm:w-[150px]" />
             </div>
-            {(dateFrom || dateTo || selectedSurveyor !== "all" || selectedSupervisor !== "all" || selectedCoordinator !== "all" || selectedTipo !== "all") && (
+            {/* Limpiar filtros (10/12/2026): siempre visible; deja todo en
+                su valor inicial (Estado vuelve a "Activa", el default). */}
+            <div className="flex flex-col gap-1 justify-end">
               <Button
-                variant="ghost"
+                variant="outline"
                 size="sm"
-                onClick={() => { setDateFrom(""); setDateTo(""); setSelectedSurveyor("all"); setSelectedSupervisor("all"); setSelectedCoordinator("all"); setSelectedTipo("all") }}
+                className="h-10"
+                disabled={!hasActiveFilters}
+                onClick={clearFilters}
               >
                 Limpiar filtros
               </Button>
-            )}
+            </div>
           </div>
           <p className="text-xs text-muted-foreground flex items-center gap-1.5">
             <Tags className="h-3 w-3" />
