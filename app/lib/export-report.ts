@@ -150,30 +150,53 @@ function newDoc(orientation: "portrait" | "landscape" = "portrait"): jsPDF {
 // a la misma línea de metadatos (tab · encuesta/todas · encuestador ·
 // generado · período) en vez de agregar una fila nueva al banner, para no
 // tener que recalcular bannerHeight en los 4 exports que ya llaman a esto.
+// Ítem 10/12/2026 ("cuando el título es muy largo se transpone, se debe
+// ajustar todo automático"): el banner tenía alto fijo y el título largo
+// (maxWidth) se partía en varias líneas que se montaban sobre la línea de
+// metadatos. Ahora cada bloque se parte con splitTextToSize y el banner
+// crece según las líneas reales de título y metadatos.
 function addHeader(doc: jsPDF, tab: string, period: string, surveyTitle?: string | null, surveyorName?: string | null): number {
   const pageWidth = doc.internal.pageSize.getWidth()
   const centerX = pageWidth / 2
-  const bannerHeight = surveyTitle ? 74 : 60
+  const textWidth = pageWidth - 80
+
+  doc.setFont("helvetica", "bold")
+  doc.setFontSize(12)
+  const titleLines: string[] = surveyTitle ? doc.splitTextToSize(surveyTitle, textWidth) : []
+  doc.setFont("helvetica", "normal")
+  doc.setFontSize(9.5)
+  const scopeLabel = surveyTitle ? "" : "Todas las encuestas  ·  "
+  const surveyorLabel = surveyorName ? `Encuestador: ${surveyorName}  ·  ` : ""
+  const metaText = `${tabTitles[tab] || tab}  ·  ${scopeLabel}${surveyorLabel}Generado el ${new Date().toLocaleString("es-CO", { timeZone: "America/Bogota" })}  ·  Período: ${periodLabels[period] || period}`
+  const metaLines: string[] = doc.splitTextToSize(metaText, textWidth)
+
+  const TITLE_LINE = 15
+  const META_LINE = 12
+  // 24 = línea base del título principal; +16 hasta el primer subtítulo.
+  const titleBlock = titleLines.length * TITLE_LINE
+  const bannerHeight = 24 + 16 + titleBlock + (metaLines.length - 1) * META_LINE + 14
+
   doc.setFillColor(TEAL)
   doc.rect(0, 0, pageWidth, bannerHeight, "F")
   doc.setTextColor("#ffffff")
   doc.setFontSize(16)
   doc.setFont("helvetica", "bold")
   doc.text("Reporte de Encuestas — Datanalisis", centerX, 24, { align: "center" })
-  let subY = 40
-  if (surveyTitle) {
+  let y = 40
+  if (titleLines.length > 0) {
     doc.setFontSize(12)
-    doc.text(surveyTitle, centerX, subY, { align: "center", maxWidth: pageWidth - 80 })
-    subY += 18
+    for (const line of titleLines) {
+      doc.text(line, centerX, y, { align: "center" })
+      y += TITLE_LINE
+    }
+    y += 3
   }
   doc.setFontSize(9.5)
   doc.setFont("helvetica", "normal")
-  const scopeLabel = surveyTitle ? "" : "Todas las encuestas  ·  "
-  const surveyorLabel = surveyorName ? `Encuestador: ${surveyorName}  ·  ` : ""
-  doc.text(
-    `${tabTitles[tab] || tab}  ·  ${scopeLabel}${surveyorLabel}Generado el ${new Date().toLocaleString("es-CO", { timeZone: "America/Bogota" })}  ·  Período: ${periodLabels[period] || period}`,
-    centerX, subY, { align: "center" }
-  )
+  for (const line of metaLines) {
+    doc.text(line, centerX, y, { align: "center" })
+    y += META_LINE
+  }
   doc.setTextColor("#111111")
   return bannerHeight + 20
 }
