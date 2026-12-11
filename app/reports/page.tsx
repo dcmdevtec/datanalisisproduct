@@ -58,6 +58,7 @@ function ReportsPageContent() {
     enabledOutcomes: string[]
     showZones: boolean
     showPoints: boolean
+    showTrace?: boolean
     selectedRouteSurveyorIds: string[]
     cityPresetIdx: number
     mapView: { center: [number, number]; zoom: number } | null
@@ -1186,6 +1187,7 @@ function ReportsPageContent() {
                       initialEnabledOutcomes={geoExportFilterState?.enabledOutcomes}
                       initialShowZones={geoExportFilterState?.showZones}
                       initialShowPoints={geoExportFilterState?.showPoints}
+                      initialShowTrace={geoExportFilterState?.showTrace}
                       initialSelectedRouteSurveyorIds={geoExportFilterState?.selectedRouteSurveyorIds}
                       initialCityPresetIdx={geoExportFilterState?.cityPresetIdx}
                       initialMapView={geoExportFilterState?.mapView}

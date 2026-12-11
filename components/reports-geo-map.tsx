@@ -60,6 +60,8 @@ interface ReportsGeoMapProps {
   initialEnabledOutcomes?: string[]
   initialShowZones?: boolean
   initialShowPoints?: boolean
+  // Recorrido GPS de los encuestadores (surveyor_locations) visible o no.
+  initialShowTrace?: boolean
   initialSelectedRouteSurveyorIds?: string[]
   // Reunión 2026-08-27, punto 4 ("Poder delimitar el mapa al momento de
   // visualizarlo Y descargarlo"): el selector de ciudad/municipio (ver
@@ -88,6 +90,7 @@ interface ReportsGeoMapProps {
     enabledOutcomes: string[]
     showZones: boolean
     showPoints: boolean
+    showTrace: boolean
     selectedRouteSurveyorIds: string[]
     cityPresetIdx: number
     mapView: { center: [number, number]; zoom: number } | null
@@ -245,6 +248,7 @@ export default function ReportsGeoMap({
   initialEnabledOutcomes,
   initialShowZones,
   initialShowPoints,
+  initialShowTrace,
   initialSelectedRouteSurveyorIds,
   initialCityPresetIdx,
   initialMapView,
@@ -275,6 +279,12 @@ export default function ReportsGeoMap({
   const { toast } = useToast()
   const [isClient, setIsClient] = useState(false)
   const [showPoints, setShowPoints] = useState(initialShowPoints ?? true)
+  // Ítem 10/12/2026 ("aparecen puntos que parecen el recorrido de la
+  // encuestadora y se confunden con las encuestas; el filtro de efectivas no
+  // funciona"): el rastro GPS del encuestador no tiene tipo de respuesta,
+  // así que el filtro nunca lo ocultaba. Ahora es una capa aparte, apagada
+  // por defecto, con su propio check en la leyenda.
+  const [showTrace, setShowTrace] = useState(initialShowTrace ?? false)
   const [showZones, setShowZones] = useState(initialShowZones ?? true)
   const [isFullscreen, setIsFullscreen] = useState(false)
   // Delimitar el mapa por ciudad/municipio (ver CITY_PRESETS) en vez de
@@ -324,12 +334,13 @@ export default function ReportsGeoMap({
       enabledOutcomes: [...enabledOutcomes],
       showZones,
       showPoints,
+      showTrace,
       selectedRouteSurveyorIds: [...selectedRouteSurveyorIds],
       cityPresetIdx,
       mapView,
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabledOutcomes, showZones, showPoints, selectedRouteSurveyorIds, cityPresetIdx, mapView])
+  }, [enabledOutcomes, showZones, showPoints, showTrace, selectedRouteSurveyorIds, cityPresetIdx, mapView])
 
   // Ítem 15/09/2026: "evita posibles bugs — que solo muestre por
   // encuestador individual, no permita seleccionar más de dos" — cada ruta
@@ -376,7 +387,9 @@ export default function ReportsGeoMap({
   // hasta trabar/colgar la pestaña. Memoizado para que la referencia solo
   // cambie cuando los datos o el filtro de tipo realmente cambian.
   const filteredPoints = useMemo(() => {
-    const byOutcome = responsePoints.filter((p) => !p.outcome || enabledOutcomes.has(p.outcome))
+    const byOutcome = responsePoints.filter((p) =>
+      p.source === "surveyor" ? showTrace : !!p.outcome && enabledOutcomes.has(p.outcome)
+    )
     // Ítem 15/09/2026: "al seleccionar la ruta de un encuestador, que
     // desaparezcan los puntos de los demás — que solo se vea a él" — con
     // una o más rutas activas (tope de 2, ver MAX_SIMULTANEOUS_ROUTES), el
@@ -384,7 +397,7 @@ export default function ReportsGeoMap({
     // la ruta quedaba enterrada entre las respuestas de todos los demás.
     if (selectedRouteSurveyorIds.size === 0) return byOutcome
     return byOutcome.filter((p) => p.surveyorId && selectedRouteSurveyorIds.has(p.surveyorId))
-  }, [responsePoints, enabledOutcomes, selectedRouteSurveyorIds])
+  }, [responsePoints, enabledOutcomes, showTrace, selectedRouteSurveyorIds])
 
   // Encuestadores disponibles para el selector de ruta (dedupe por id).
   const surveyorOptions = Array.from(
@@ -1297,6 +1310,18 @@ export default function ReportsGeoMap({
               )
             })}
           </div>
+          <div className="mt-1.5 pt-1.5 border-t border-gray-200">
+            <label className="flex items-center gap-2 cursor-pointer select-none rounded px-1 -mx-1 hover:bg-gray-50" title="Puntos GPS del recorrido de cada encuestador durante su turno (no son encuestas)">
+              <Checkbox
+                checked={showTrace}
+                onCheckedChange={() => setShowTrace((v) => !v)}
+                className="h-3.5 w-3.5"
+                style={{ borderColor: "#94a3b8", ...(showTrace ? { backgroundColor: "#94a3b8" } : {}) }}
+              />
+              <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ background: "#94a3b8", opacity: showTrace ? 1 : 0.35 }} />
+              <span className={`text-[10px] ${showTrace ? "text-gray-900 font-medium" : "text-gray-400"}`}>Recorrido del encuestador</span>
+            </label>
+          </div>
         </div>
       </div>
 
@@ -1309,8 +1334,13 @@ export default function ReportsGeoMap({
       {filteredPoints.length > 0 && (
         <div className="absolute top-3 left-16 z-[1000] bg-white/90 backdrop-blur-sm rounded-lg border shadow-md px-3 py-1.5" data-html2canvas-ignore="true">
           <p className="text-xs text-gray-600">
-            <span className="font-bold text-gray-800">{filteredPoints.length.toLocaleString()}</span>{" "}
-            {filteredPoints.some(p => p.source === "surveyor") ? "ubicaciones de encuestadores" : "respuestas georeferenciadas"}
+            <span className="font-bold text-gray-800">{filteredPoints.filter((p) => p.source !== "surveyor").length.toLocaleString()}</span>{" "}
+            encuestas en el mapa
+            {showTrace && (
+              <span className="text-gray-400">
+                {" · "}{filteredPoints.filter((p) => p.source === "surveyor").length.toLocaleString()} puntos de recorrido
+              </span>
+            )}
           </p>
         </div>
       )}
