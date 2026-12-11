@@ -14,8 +14,12 @@
 }
 
 /* Responsive Modal and Popover Fixes */
+/* 10/12/2026: listas de los filtros (select), menús, popovers y tooltips
+   siempre por encima de cualquier componente. Antes 100: quedaban detrás
+   del mapa (Leaflet usa 400–1000 y la pantalla completa 2000). Escala:
+   mapa ≤ 2000 · diálogos y flotantes 3000 · avisos (toast) 4000. */
 [data-radix-popper-content-wrapper] {
-  z-index: 100 !important;
+  z-index: 3000 !important;
   transform-origin: var(--radix-popper-transform-origin) !important;
 }
 

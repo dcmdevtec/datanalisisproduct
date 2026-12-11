@@ -49,7 +49,7 @@ export function Combobox({
         </Button>
       </PopoverTrigger>
       <PopoverContent 
-        className="combobox-popover w-[var(--radix-popover-trigger-width)] p-0 z-[100]" 
+        className="combobox-popover w-[var(--radix-popover-trigger-width)] p-0 z-[3000]" 
         align="start"
         sideOffset={4}
         avoidCollisions={true}
