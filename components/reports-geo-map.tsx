@@ -274,7 +274,7 @@ export default function ReportsGeoMap({
   // sobrevive entre redibujados para no volver a pedir /api/reports/route-trace
   // cada vez que cambia un filtro (zonas, puntos, tipo, etc.) mientras la
   // ruta seleccionada sigue siendo la misma.
-  const routeDataCacheRef = useRef<Map<string, { lat: number; lng: number }[]>>(new Map())
+  const routeDataCacheRef = useRef<Map<string, { lat: number; lng: number; recordedAt?: string }[]>>(new Map())
   const [loadingRouteIds, setLoadingRouteIds] = useState<Set<string>>(new Set())
   const { toast } = useToast()
   const [isClient, setIsClient] = useState(false)
@@ -718,35 +718,73 @@ export default function ReportsGeoMap({
   // ruta seguía seleccionada). No llamar setState acá es intencional: eso
   // fue justamente lo que causaba el bucle infinito (ver comentario en
   // filteredPoints) — redibujar nunca debe disparar un re-render.
-  const drawCachedRoute = (L: any, map: any, surveyorId: string, points: { lat: number; lng: number }[], color: string) => {
+  const drawCachedRoute = (L: any, map: any, surveyorId: string, points: { lat: number; lng: number; recordedAt?: string }[], color: string) => {
     const existing = routeLayersRef.current.get(surveyorId)
     if (existing) {
       try { map.removeLayer(existing) } catch { }
     }
-    const latlngs = points.map((pt) => [pt.lat, pt.lng])
-    const polyline = L.polyline(latlngs, { color, weight: 4, opacity: 0.85, dashArray: "6 4" })
-    // Flecha de dirección (ítem 05/10/2026) por cada tramo — un divIcon con
-    // un triángulo rotado al rumbo real del segmento (bearingDegrees),
-    // puesto en el punto medio. Se agrupan con la línea en un solo
-    // L.layerGroup para que routeLayersRef (removeLayer/getBounds/etc, ver
-    // usos más abajo) siga tratando la ruta completa como una sola capa.
-    const arrowMarkers = []
-    for (let i = 0; i < points.length - 1; i++) {
-      const a = points[i], b = points[i + 1]
-      const bearing = bearingDegrees(a, b)
-      const midLat = (a.lat + b.lat) / 2
-      const midLng = (a.lng + b.lng) / 2
-      const icon = L.divIcon({
-        className: "",
-        html: `<div style="width:14px;height:14px;transform:rotate(${bearing}deg);display:flex;align-items:center;justify-content:center">
-                 <svg width="14" height="14" viewBox="0 0 14 14"><polygon points="7,1 12,12 7,9 2,12" fill="${color}" stroke="#ffffff" stroke-width="1"/></svg>
-               </div>`,
-        iconSize: [14, 14],
-        iconAnchor: [7, 7],
-      })
-      arrowMarkers.push(L.marker([midLat, midLng], { icon, interactive: false, keyboard: false }))
+    // Ítem 10/12/2026 ("aparecen dos recorridos separados, ¿es por la
+    // fecha?"): el recorrido se parte en tramos cuando entre dos pings hay
+    // más de 30 min (otro día, otro turno, o el celular sin señal) — así no
+    // se traza una línea recta falsa de una punta a otra de la ciudad. Cada
+    // tramo que empieza un día nuevo lleva una etiqueta con su fecha y hora.
+    const GAP_MS = 30 * 60 * 1000
+    const segments: { lat: number; lng: number; recordedAt?: string }[][] = []
+    for (const pt of points) {
+      const last = segments[segments.length - 1]
+      const prev = last?.[last.length - 1]
+      const gap = prev?.recordedAt && pt.recordedAt
+        ? new Date(pt.recordedAt).getTime() - new Date(prev.recordedAt).getTime()
+        : 0
+      if (!last || gap > GAP_MS) segments.push([pt])
+      else last.push(pt)
     }
-    const group = L.layerGroup([polyline, ...arrowMarkers]).addTo(map)
+    const bogotaLabel = (iso?: string) => {
+      if (!iso) return ""
+      const d = new Date(new Date(iso).getTime() - 5 * 3600 * 1000)
+      const p2 = (n: number) => String(n).padStart(2, "0")
+      return { day: `${p2(d.getUTCDate())}/${p2(d.getUTCMonth() + 1)}`, time: `${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}` }
+    }
+    const layers: any[] = []
+    const dayLabelDots: any[] = []
+    let lastDay = ""
+    for (const seg of segments) {
+      if (seg.length >= 2) {
+        layers.push(L.polyline(seg.map((pt) => [pt.lat, pt.lng]), { color, weight: 4, opacity: 0.85, dashArray: "6 4" }))
+        // Flecha de dirección (ítem 05/10/2026): un divIcon con un triángulo
+        // rotado al rumbo real del tramo. Antes iba una por cada par de
+        // pings (cientos encimadas); ahora ~25 por tramo, repartidas.
+        const every = Math.max(1, Math.ceil(seg.length / 25))
+        for (let i = 0; i < seg.length - 1; i += every) {
+          const a = seg[i], b = seg[i + 1]
+          const icon = L.divIcon({
+            className: "",
+            html: `<div style="width:14px;height:14px;transform:rotate(${bearingDegrees(a, b)}deg);display:flex;align-items:center;justify-content:center">
+                     <svg width="14" height="14" viewBox="0 0 14 14"><polygon points="7,1 12,12 7,9 2,12" fill="${color}" stroke="#ffffff" stroke-width="1"/></svg>
+                   </div>`,
+            iconSize: [14, 14],
+            iconAnchor: [7, 7],
+          })
+          layers.push(L.marker([(a.lat + b.lat) / 2, (a.lng + b.lng) / 2], { icon, interactive: false, keyboard: false }))
+        }
+      }
+      const first = seg[0], lastPt = seg[seg.length - 1]
+      const start = bogotaLabel(first.recordedAt), end = bogotaLabel(lastPt.recordedAt)
+      const startDot = L.circleMarker([first.lat, first.lng], { radius: 6, color: "#ffffff", weight: 2, fillColor: color, fillOpacity: 1 })
+      if (start) {
+        startDot.bindTooltip(`Inicio del tramo: ${start.day} ${start.time}${end ? ` · fin ${end.day} ${end.time}` : ""}`, { direction: "top" })
+        if (start.day !== lastDay) {
+          startDot.bindTooltip(`${start.day} · ${start.time}`, { permanent: true, direction: "top", className: "route-day-label" })
+          dayLabelDots.push(startDot)
+          lastDay = start.day
+        }
+      }
+      layers.push(startDot)
+    }
+    // FeatureGroup (no LayerGroup) para que getBounds() funcione al encuadrar.
+    const group = L.featureGroup(layers).addTo(map)
+    // Leaflet no abre solo un tooltip permanente ligado antes de agregar la capa.
+    for (const dot of dayLabelDots) { try { dot.openTooltip() } catch { } }
     routeLayersRef.current.set(surveyorId, group)
     drawOverlayCanvas()
   }

@@ -32,22 +32,42 @@ export async function GET(request: NextRequest) {
   const fromDate = new Date(new Date(from).getTime() - 10 * 60000)
   const toDate = new Date(new Date(to).getTime() + 10 * 60000)
 
-  const { data, error } = await admin
-    .from("surveyor_locations")
-    .select("latitude, longitude, recorded_at")
-    .eq("surveyor_id", surveyorId)
-    .gte("recorded_at", fromDate.toISOString())
-    .lte("recorded_at", toDate.toISOString())
-    .not("latitude", "is", null)
-    .not("longitude", "is", null)
-    .order("recorded_at", { ascending: true })
-    .limit(500)
-
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+  // Ítem 10/12/2026 ("veo dos recorridos, uno con flecha y otro no"): se
+  // pedía .limit(500) en orden ascendente, así que con un encuestador que
+  // trabajó varios días solo llegaban los primeros 500 pings (p. ej. la
+  // mañana del primer día) y el resto del recorrido no se dibujaba. Ahora se
+  // traen todos los pings de la ventana por páginas y, si son muchos, se
+  // reducen de forma pareja (conservando el primero y el último) para que el
+  // mapa siga liviano sin perder ningún tramo.
+  const PAGE = 1000
+  const MAX_ROWS = 20000
+  const MAX_POINTS = 2000
+  const rows: any[] = []
+  for (let offset = 0; offset < MAX_ROWS; offset += PAGE) {
+    const { data, error } = await admin
+      .from("surveyor_locations")
+      .select("latitude, longitude, recorded_at")
+      .eq("surveyor_id", surveyorId)
+      .gte("recorded_at", fromDate.toISOString())
+      .lte("recorded_at", toDate.toISOString())
+      .not("latitude", "is", null)
+      .not("longitude", "is", null)
+      .order("recorded_at", { ascending: true })
+      .range(offset, offset + PAGE - 1)
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 })
+    }
+    rows.push(...(data || []))
+    if (!data || data.length < PAGE) break
   }
 
-  const points = (data || []).map((p: any) => ({
+  let sampled = rows
+  if (rows.length > MAX_POINTS) {
+    const step = (rows.length - 1) / (MAX_POINTS - 1)
+    sampled = Array.from({ length: MAX_POINTS }, (_, i) => rows[Math.round(i * step)])
+  }
+
+  const points = sampled.map((p: any) => ({
     lat: Number(p.latitude),
     lng: Number(p.longitude),
     recordedAt: p.recorded_at,
