@@ -100,6 +100,33 @@ function isInApp(item: any): boolean | null {
   return minutesAgo <= 2 && item.is_foreground === true
 }
 
+// Ítem 12/12/2026 ("los filtros de la geolocalización no funcionan"):
+// Encuesta filtraba con surveys.assigned_surveyors, un campo antiguo que
+// está vacío en todas las encuestas (la asignación real vive en
+// survey_surveyor_zones) — elegir una encuesta dejaba el mapa sin nadie.
+// Zona filtraba solo por la zona en la que el GPS cae en ese momento; ahora
+// también por la zona asignada al encuestador. surveyorIds null = sin filtro.
+async function resolveAssignmentFilter(
+  supabase: any,
+  surveyId: string | null | undefined,
+  zoneId: string | null | undefined,
+): Promise<{ surveyorIds: string[] | null; zoneAssigned: Set<string> }> {
+  const { data: rows } = await supabase.from("survey_surveyor_zones").select("survey_id, surveyor_id, zone_id")
+  const all = ((rows as any[]) || [])
+  // Encuestadores con alguna zona asignada: solo para ellos tiene sentido
+  // decir "fuera de zona".
+  const zoneAssigned = new Set<string>(all.filter((r) => r.zone_id).map((r) => r.surveyor_id))
+  let ids: Set<string> | null = null
+  if (surveyId && surveyId !== "all") {
+    ids = new Set(all.filter((r) => r.survey_id === surveyId).map((r) => r.surveyor_id))
+  }
+  if (zoneId && zoneId !== "all") {
+    const inZone = new Set(all.filter((r) => r.zone_id === zoneId).map((r) => r.surveyor_id))
+    ids = ids ? new Set([...ids].filter((id) => inZone.has(id))) : inZone
+  }
+  return { surveyorIds: ids ? [...ids] : null, zoneAssigned }
+}
+
 /**
  * GET /api/tracking
  * Obtener ubicaciones de encuestadores usando surveyor_tracking_view
@@ -155,10 +182,7 @@ export async function GET(request: Request) {
       query = query.eq("status", status_filter)
     }
 
-    // Filtrar por zona si se especifica
-    if (zone_id) {
-      query = query.eq("zone_id", zone_id)
-    }
+    const assignmentFilter = await resolveAssignmentFilter(supabase, survey_id, zone_id)
 
     // Filtrar por lista de IDs de encuestadores — intersección con el
     // equipo permitido cuando el usuario no es admin.
@@ -171,21 +195,13 @@ export async function GET(request: Request) {
       query = query.in("surveyor_id", ids)
     }
 
-    // Si hay filtro por encuesta, obtener los encuestadores asignados
-    if (survey_id) {
-      const { data: surveyData, error: surveyError } = await (supabase as any)
-        .from("surveys")
-        .select("assigned_surveyors")
-        .eq("id", survey_id)
-        .single()
-
-      if (!surveyError && surveyData?.assigned_surveyors) {
-        const assignedIds = Array.isArray(surveyData.assigned_surveyors)
-          ? surveyData.assigned_surveyors
-          : [surveyData.assigned_surveyors]
-
-        query = query.in("surveyor_id", assignedIds)
-      }
+    // Encuesta / zona por asignación (survey_surveyor_zones); para zona
+    // también cuenta quien esté ahora mismo dentro de ella.
+    if (assignmentFilter.surveyorIds) {
+      const ids = assignmentFilter.surveyorIds.length > 0 ? assignmentFilter.surveyorIds : ["00000000-0000-0000-0000-000000000000"]
+      query = zone_id && zone_id !== "all"
+        ? query.or(`surveyor_id.in.(${ids.join(",")}),zone_id.eq.${zone_id}`)
+        : query.in("surveyor_id", ids)
     }
 
     const { data: trackingData, error: trackingError } = await query
@@ -302,6 +318,8 @@ export async function GET(request: Request) {
           battery_level: item.battery_level,
           is_charging: item.is_charging || false,
           is_in_zone: item.is_in_zone || false,
+          // Solo se puede estar "fuera de zona" si hay una zona asignada.
+          has_zone_assignment: assignmentFilter.zoneAssigned.has(item.surveyor_id),
           zone: item.zone_id ? { id: item.zone_id, name: item.zone_name || "Sin nombre" } : null,
           active_survey: null,
           recorded_at: item.recorded_at,
@@ -324,7 +342,7 @@ export async function GET(request: Request) {
       offline: surveyorsWithLocation.filter(s => s.status === "offline").length,
       in_zone: surveyorsWithLocation.filter(s => s.current_location?.is_in_zone).length,
       out_of_zone: surveyorsWithLocation.filter(s =>
-        s.current_location && !s.current_location.is_in_zone
+        s.status !== "offline" && s.current_location?.has_zone_assignment && !s.current_location.is_in_zone
       ).length,
       low_battery: surveyorsWithLocation.filter(s =>
         s.current_location &&
@@ -417,10 +435,7 @@ export async function POST(request: Request) {
       query = query.eq("status", status)
     }
 
-    // Filtrar por zona si se especifica
-    if (zone_id && zone_id !== "all") {
-      query = query.eq("zone_id", zone_id)
-    }
+    const assignmentFilter = await resolveAssignmentFilter(supabase, survey_id, zone_id)
 
     // Filtrar por lista de IDs de encuestadores — intersección con el
     // equipo permitido cuando el usuario no es admin (mismo criterio que GET).
@@ -432,21 +447,13 @@ export async function POST(request: Request) {
       query = query.in("surveyor_id", surveyor_ids)
     }
 
-    // Si hay filtro por encuesta, obtener los encuestadores asignados
-    if (survey_id && survey_id !== "all") {
-      const { data: surveyData, error: surveyError } = await (supabase as any)
-        .from("surveys")
-        .select("assigned_surveyors")
-        .eq("id", survey_id)
-        .single()
-
-      if (!surveyError && surveyData?.assigned_surveyors) {
-        const assignedIds = Array.isArray(surveyData.assigned_surveyors)
-          ? surveyData.assigned_surveyors
-          : [surveyData.assigned_surveyors]
-
-        query = query.in("surveyor_id", assignedIds)
-      }
+    // Encuesta / zona por asignación (survey_surveyor_zones); para zona
+    // también cuenta quien esté ahora mismo dentro de ella.
+    if (assignmentFilter.surveyorIds) {
+      const ids = assignmentFilter.surveyorIds.length > 0 ? assignmentFilter.surveyorIds : ["00000000-0000-0000-0000-000000000000"]
+      query = zone_id && zone_id !== "all"
+        ? query.or(`surveyor_id.in.(${ids.join(",")}),zone_id.eq.${zone_id}`)
+        : query.in("surveyor_id", ids)
     }
 
     const { data: trackingData, error: trackingError } = await query
@@ -502,6 +509,8 @@ export async function POST(request: Request) {
           battery_level: item.battery_level,
           is_charging: item.is_charging || false,
           is_in_zone: item.is_in_zone || false,
+          // Solo se puede estar "fuera de zona" si hay una zona asignada.
+          has_zone_assignment: assignmentFilter.zoneAssigned.has(item.surveyor_id),
           zone: item.zone_id ? { id: item.zone_id, name: item.zone_name || "Sin nombre" } : null,
           active_survey: null,
           recorded_at: item.recorded_at,
@@ -524,7 +533,7 @@ export async function POST(request: Request) {
       offline: surveyorsWithLocation.filter(s => s.status === "offline").length,
       in_zone: surveyorsWithLocation.filter(s => s.current_location?.is_in_zone).length,
       out_of_zone: surveyorsWithLocation.filter(s =>
-        s.current_location && !s.current_location.is_in_zone
+        s.status !== "offline" && s.current_location?.has_zone_assignment && !s.current_location.is_in_zone
       ).length,
       low_battery: surveyorsWithLocation.filter(s => 
         s.current_location && 

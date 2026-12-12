@@ -31,6 +31,7 @@ import {
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import type { Surveyor } from "@/types/surveyor"
+import { Combobox } from "@/components/ui/combobox"
 import { formatSurveyorShortId } from "@/lib/survey-database-export"
 import dynamic from "next/dynamic"
 
@@ -73,6 +74,8 @@ interface Zone {
 interface Survey {
   id: string
   title: string
+  code?: string | null
+  status?: string | null
 }
 
 // Helper para formatear tiempo
@@ -130,8 +133,6 @@ export default function SurveyorsPage() {
   const [filterSurveyId, setFilterSurveyId] = useState<string>("all")
   const [filterZoneId, setFilterZoneId] = useState<string>("all")
   const [filterSurveyorId, setFilterSurveyorId] = useState<string>("all")
-  const [surveySearch, setSurveySearch] = useState("")
-  const [showSurveyDropdown, setShowSurveyDropdown] = useState(false)
   const [selectedSurveyorId, setSelectedSurveyorId] = useState<string | null>(null)
 
   // Estado para el modal de mensajes directos
@@ -199,12 +200,16 @@ export default function SurveyorsPage() {
         if (Array.isArray(surveysData)) {
           setSurveys(surveysData.map((s: any) => ({
             id: s.id,
-            title: s.title
+            title: s.title,
+            code: s.code ?? null,
+            status: s.status ?? null,
           })))
         } else if (surveysData.surveys) {
           setSurveys(surveysData.surveys.map((s: any) => ({
             id: s.id,
-            title: s.title
+            title: s.title,
+            code: s.code ?? null,
+            status: s.status ?? null,
           })))
         } else {
           setSurveys([])
@@ -276,16 +281,6 @@ export default function SurveyorsPage() {
       .catch(() => setSupervisors([]))
   }, [user])
 
-  // Cerrar dropdown al hacer clic fuera
-  useEffect(() => {
-    const handleClickOutside = () => setShowSurveyDropdown(false)
-    if (showSurveyDropdown) {
-      document.addEventListener("click", handleClickOutside)
-    }
-    return () => {
-      document.removeEventListener("click", handleClickOutside)
-    }
-  }, [showSurveyDropdown])
 
   // Cargar ubicaciones cuando cambian los filtros
   useEffect(() => {
@@ -701,77 +696,25 @@ export default function SurveyorsPage() {
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-4 relative z-50">
                   <div>
                     <label className="text-sm font-medium mb-1 block">Encuesta</label>
-                    <div className="relative" onClick={(e) => e.stopPropagation()}>
-                      <Input
-                        type="text"
-                        placeholder="Buscar encuesta..."
-                        value={surveySearch || (filterSurveyId !== "all" ? surveys.find(s => s.id === filterSurveyId)?.title || "" : "")}
-                        onChange={(e) => {
-                          setSurveySearch(e.target.value)
-                          setShowSurveyDropdown(true)
-                        }}
-                        onFocus={() => setShowSurveyDropdown(true)}
-                        className="w-full"
-                      />
-                      {filterSurveyId !== "all" && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="absolute right-8 top-0 h-full px-2"
-                          onClick={() => {
-                            setFilterSurveyId("all")
-                            setSurveySearch("")
-                          }}
-                        >
-                          ×
-                        </Button>
-                      )}
-                      {/* Dropdown con lista de encuestas */}
-                      {showSurveyDropdown && (
-                        <div 
-                          className="absolute z-[9999] w-full mt-1 bg-background border rounded-md shadow-lg max-h-60 overflow-auto"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <div
-                            className={`px-3 py-2 cursor-pointer hover:bg-muted ${
-                              filterSurveyId === "all" ? "bg-muted" : ""
-                            }`}
-                            onClick={() => {
-                              setFilterSurveyId("all")
-                              setSurveySearch("")
-                              setShowSurveyDropdown(false)
-                            }}
-                          >
-                            Todas las encuestas
-                          </div>
-                          {surveys
-                            .filter(s => !surveySearch || s.title.toLowerCase().includes(surveySearch.toLowerCase()))
-                            .length > 0 ? (
-                            surveys
-                              .filter(s => !surveySearch || s.title.toLowerCase().includes(surveySearch.toLowerCase()))
-                              .map((survey) => (
-                                <div
-                                  key={survey.id}
-                                  className={`px-3 py-2 cursor-pointer hover:bg-muted ${
-                                    filterSurveyId === survey.id ? "bg-muted" : ""
-                                  }`}
-                                  onClick={() => {
-                                    setFilterSurveyId(survey.id)
-                                    setSurveySearch("")
-                                    setShowSurveyDropdown(false)
-                                  }}
-                                >
-                                  {survey.title}
-                                </div>
-                              ))
-                          ) : (
-                            <div className="px-3 py-2 text-muted-foreground text-sm">
-                              No se encontraron encuestas
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
+                    {/* 12/12/2026: lista desplegable con todas las encuestas (ID
+                        y nombre) y búsqueda opcional — antes había que
+                        escribir el nombre para que apareciera. */}
+                    <Combobox
+                      value={filterSurveyId}
+                      onValueChange={setFilterSurveyId}
+                      placeholder="Todas las encuestas"
+                      searchPlaceholder="Buscar por nombre o ID…"
+                      emptyMessage="No se encontraron encuestas"
+                      options={[
+                        { value: "all", label: "Todas las encuestas" },
+                        ...[...surveys]
+                          .sort((a, b) => (a.status === "draft" ? 1 : 0) - (b.status === "draft" ? 1 : 0) || a.title.localeCompare(b.title))
+                          .map((sv) => ({
+                            value: sv.id,
+                            label: `${sv.code ? `${sv.code} · ` : ""}${sv.title}${sv.status === "draft" ? " (Prueba)" : ""}`,
+                          })),
+                      ]}
+                    />
                   </div>
                   <div>
                     <label className="text-sm font-medium mb-1 block">Zona</label>
@@ -807,25 +750,28 @@ export default function SurveyorsPage() {
                   </div>
                 </div>
 
-                {/* Estadísticas */}
+                {/* Estadísticas (12/12/2026): "Fuera de zona" solo cuenta a
+                    quien está conectado y tiene una zona asignada — antes
+                    contaba a todo el que tuviera alguna ubicación, aunque
+                    estuviera desconectado hace días o no tuviera zona. */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4">
                   <div className="p-3 rounded-lg bg-green-50 dark:bg-green-950 text-center">
                     <div className="text-2xl font-bold text-green-600">
-                      {surveyorLocations.filter(s => s.status === "active" && s.current_location?.is_in_zone).length}
+                      {surveyorLocations.filter(s => s.status === "active").length}
                     </div>
-                    <div className="text-xs text-muted-foreground">En zona</div>
-                  </div>
-                  <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950 text-center">
-                    <div className="text-2xl font-bold text-red-600">
-                      {surveyorLocations.filter(s => s.current_location && !s.current_location?.is_in_zone).length}
-                    </div>
-                    <div className="text-xs text-muted-foreground">Fuera de zona</div>
+                    <div className="text-xs text-muted-foreground">Activos (últimos 5 min)</div>
                   </div>
                   <div className="p-3 rounded-lg bg-yellow-50 dark:bg-yellow-950 text-center">
                     <div className="text-2xl font-bold text-yellow-600">
                       {surveyorLocations.filter(s => s.status === "inactive").length}
                     </div>
-                    <div className="text-xs text-muted-foreground">Inactivos</div>
+                    <div className="text-xs text-muted-foreground">Inactivos (5–30 min)</div>
+                  </div>
+                  <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950 text-center">
+                    <div className="text-2xl font-bold text-red-600">
+                      {surveyorLocations.filter(s => s.status !== "offline" && (s.current_location as any)?.has_zone_assignment && !s.current_location?.is_in_zone).length}
+                    </div>
+                    <div className="text-xs text-muted-foreground">Fuera de su zona</div>
                   </div>
                   <div className="p-3 rounded-lg bg-gray-50 dark:bg-gray-950 text-center">
                     <div className="text-2xl font-bold text-gray-600">
@@ -871,9 +817,9 @@ export default function SurveyorsPage() {
                             <div
                               className={`w-3 h-3 rounded-full ${
                                 surveyor.status === "active"
-                                  ? surveyor.current_location?.is_in_zone
-                                    ? "bg-green-500"
-                                    : "bg-red-500"
+                                  ? (surveyor.current_location as any)?.has_zone_assignment && !surveyor.current_location?.is_in_zone
+                                    ? "bg-red-500"
+                                    : "bg-green-500"
                                   : surveyor.status === "inactive"
                                   ? "bg-yellow-500"
                                   : "bg-gray-400"

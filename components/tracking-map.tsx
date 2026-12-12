@@ -27,6 +27,8 @@ interface SurveyorLocation {
     battery_level: number | null
     is_charging: boolean
     is_in_zone: boolean
+    // Tiene zona asignada (survey_surveyor_zones): solo así puede estar "fuera".
+    has_zone_assignment?: boolean
     zone: { id: string; name: string } | null
     active_survey: { id: string; title: string } | null
     recorded_at: string
@@ -94,6 +96,28 @@ const createIcon = (color: string = "blue", isSelected: boolean = false) => {
 }
 
 // Componente para centrar el mapa en una zona específica
+// 12/12/2026: al cargar o al cambiar los filtros, el mapa se encuadra en los
+// encuestadores visibles (antes quedaba fijo en Barranquilla y filtrar a un
+// encuestador de otra ciudad no lo mostraba). Solo cuando cambia el
+// conjunto de encuestadores, no en cada auto-actualización de posiciones.
+function FitToSurveyors({ surveyors, disabled }: { surveyors: SurveyorLocation[]; disabled: boolean }) {
+  const map = useMap()
+  const key = surveyors.map((s) => s.id).sort().join(",")
+  useEffect(() => {
+    if (disabled) return
+    const pts = surveyors
+      .filter((s) => s.current_location)
+      .map((s) => [s.current_location!.latitude, s.current_location!.longitude] as [number, number])
+    if (pts.length === 0) return
+    try {
+      if (pts.length === 1) map.setView(pts[0], 15)
+      else map.fitBounds(pts, { padding: [40, 40], maxZoom: 15 })
+    } catch { }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, disabled, map])
+  return null
+}
+
 function MapController({ centerOnZone, zones }: { centerOnZone?: string; zones: Zone[] }) {
   const map = useMap()
 
@@ -226,11 +250,11 @@ function GeoJSONPolygon({ geometry, color = "#3388ff", name }: { geometry: any; 
 // re-consulta cada vez que cambia el encuestador O la fecha seleccionada; se
 // limpia el trazo al deseleccionar.
 function SurveyorRouteTrail({ surveyorId, date }: { surveyorId: string | null; date: string }) {
-  const [points, setPoints] = useState<[number, number][]>([])
+  const [segments, setSegments] = useState<[number, number][][]>([])
 
   useEffect(() => {
     if (!surveyorId) {
-      setPoints([])
+      setSegments([])
       return
     }
     let cancelled = false
@@ -238,21 +262,60 @@ function SurveyorRouteTrail({ surveyorId, date }: { surveyorId: string | null; d
       .then((r) => r.json())
       .then((json) => {
         if (cancelled) return
-        const pts = (json.points || []).map((p: any) => [p.latitude, p.longitude] as [number, number])
-        setPoints(pts)
+        setSegments(cleanTrail(json.points || []))
       })
-      .catch(() => { if (!cancelled) setPoints([]) })
+      .catch(() => { if (!cancelled) setSegments([]) })
     return () => { cancelled = true }
   }, [surveyorId, date])
 
-  if (points.length < 2) return null
-
   return (
-    <Polyline
-      positions={points}
-      pathOptions={{ color: "#3b82f6", weight: 3, opacity: 0.7, dashArray: "6 6" }}
-    />
+    <>
+      {segments.filter((seg) => seg.length >= 2).map((seg, i) => (
+        <Polyline
+          key={i}
+          positions={seg}
+          pathOptions={{ color: "#3b82f6", weight: 3, opacity: 0.7, dashArray: "6 6" }}
+        />
+      ))}
+    </>
   )
+}
+
+// 12/12/2026 ("la ubicación del encuestador no está funcionando bien"): en
+// los datos reales ~30 % de los pings llegan duplicados (mismo instante),
+// algunos con precisión baja (>100 m, posición por red celular) y otros con
+// saltos imposibles (cientos de metros en segundos), que dibujaban picos en
+// el recorrido. Se limpian antes de dibujar y el trazo se parte cuando pasan
+// más de 30 min sin pings (otro turno o sin señal), en vez de unir con una
+// recta dos puntos lejanos.
+function cleanTrail(points: { latitude: number; longitude: number; accuracy: number | null; recorded_at: string }[]): [number, number][][] {
+  const MAX_ACCURACY_M = 100
+  const MAX_SPEED_MS = 42 // ~150 km/h
+  const GAP_MS = 30 * 60 * 1000
+  const meters = (a: { latitude: number; longitude: number }, b: { latitude: number; longitude: number }) => {
+    const R = 6371000, toRad = (x: number) => (x * Math.PI) / 180
+    const dLat = toRad(b.latitude - a.latitude), dLng = toRad(b.longitude - a.longitude)
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.latitude)) * Math.cos(toRad(b.latitude)) * Math.sin(dLng / 2) ** 2
+    return 2 * R * Math.asin(Math.sqrt(h))
+  }
+  const segments: [number, number][][] = []
+  let prev: { latitude: number; longitude: number; t: number } | null = null
+  for (const p of points) {
+    if (p.latitude == null || p.longitude == null) continue
+    if (p.accuracy != null && p.accuracy > MAX_ACCURACY_M) continue
+    const t = new Date(p.recorded_at).getTime()
+    if (prev) {
+      const dt = (t - prev.t) / 1000
+      const d = meters(prev, p)
+      if (dt < 2 && d < 5) continue // duplicado
+      if (dt > 0 && dt * 1000 <= GAP_MS && d / dt > MAX_SPEED_MS) continue // salto imposible
+      if (dt * 1000 > GAP_MS) segments.push([])
+    }
+    if (segments.length === 0) segments.push([])
+    segments[segments.length - 1].push([p.latitude, p.longitude])
+    prev = { latitude: p.latitude, longitude: p.longitude, t }
+  }
+  return segments
 }
 
 export default function TrackingMap({
@@ -268,8 +331,11 @@ export default function TrackingMap({
 
   const [isFullscreen, setIsFullscreen] = useState(false)
   // Día del recorrido mostrado (ítem #42, acta 07/09/2026) — YYYY-MM-DD, hoy por defecto.
-  const [routeDate, setRouteDate] = useState<string>(() => new Date().toISOString().slice(0, 10))
-  const todayStr = new Date().toISOString().slice(0, 10)
+  // 12/12/2026: "hoy" en hora de Colombia — antes era el día UTC, así que
+  // desde las 7 p. m. el recorrido pedía el día siguiente y salía vacío.
+  const bogotaDay = (d: Date | string) => new Date(new Date(d).getTime() - 5 * 3600 * 1000).toISOString().slice(0, 10)
+  const [routeDate, setRouteDate] = useState<string>(() => bogotaDay(new Date()))
+  const todayStr = bogotaDay(new Date())
 
   // Permite cerrar pantalla completa con la tecla Escape (mismo criterio que
   // components/reports-geo-map.tsx).
@@ -283,14 +349,24 @@ export default function TrackingMap({
   // Obtener color según estado
   const getMarkerColor = (surveyor: SurveyorLocation) => {
     if (surveyor.status === "offline") return "gray"
-    if (!surveyor.current_location?.is_in_zone) return "red"
     if (surveyor.status === "inactive") return "yellow"
+    // 12/12/2026: "fuera de zona" solo si tiene una zona asignada; antes
+    // todo encuestador sin zona salía en rojo como si estuviera fuera.
+    if (surveyor.current_location?.has_zone_assignment && !surveyor.current_location?.is_in_zone) return "red"
     return "green"
   }
 
   // Filtrar encuestadores con ubicación
   const surveyorsWithLocation = surveyors.filter((s) => s.current_location)
   const selectedSurveyor = surveyorsWithLocation.find((s) => s.id === selectedSurveyorId)
+
+  // Al elegir un encuestador, el recorrido arranca en el día de su última
+  // ubicación (si no reporta hoy, "hoy" salía vacío y parecía un error).
+  useEffect(() => {
+    const last = selectedSurveyor?.current_location?.recorded_at
+    if (last) setRouteDate(bogotaDay(last))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedSurveyorId])
 
   const mapContent = (
     <div
@@ -313,6 +389,7 @@ export default function TrackingMap({
 
         {/* Controladores del mapa */}
         <MapController centerOnZone={centerOnZone} zones={zones} />
+        <FitToSurveyors surveyors={surveyorsWithLocation} disabled={!!selectedSurveyor || (!!centerOnZone && centerOnZone !== "all")} />
         <SelectedSurveyorController surveyor={selectedSurveyor || null} />
         <InvalidateSizeOnFullscreenChange isFullscreen={isFullscreen} />
         <SurveyorRouteTrail surveyorId={selectedSurveyorId ?? null} date={routeDate} />
@@ -417,8 +494,10 @@ export default function TrackingMap({
                     )}
                     {surveyor.current_location.is_in_zone ? (
                       <Badge className="bg-green-600 text-xs">En zona</Badge>
+                    ) : surveyor.current_location.has_zone_assignment ? (
+                      <Badge variant="destructive" className="text-xs">Fuera de su zona</Badge>
                     ) : (
-                      <Badge variant="destructive" className="text-xs">Fuera</Badge>
+                      <Badge variant="outline" className="text-xs">Sin zona asignada</Badge>
                     )}
                   </div>
                 </div>
@@ -434,7 +513,7 @@ export default function TrackingMap({
         <div className="space-y-1 text-xs">
           <div className="flex items-center gap-2">
             <div className="w-3 h-3 rounded-full bg-green-500" />
-            <span>Activo en zona</span>
+            <span>Activo</span>
           </div>
           <div className="flex items-center gap-2">
             <div className="w-3 h-3 rounded-full bg-yellow-500" />
@@ -442,7 +521,7 @@ export default function TrackingMap({
           </div>
           <div className="flex items-center gap-2">
             <div className="w-3 h-3 rounded-full bg-red-500" />
-            <span>Fuera de zona</span>
+            <span>Fuera de su zona</span>
           </div>
           <div className="flex items-center gap-2">
             <div className="w-3 h-3 rounded-full bg-gray-400" />
